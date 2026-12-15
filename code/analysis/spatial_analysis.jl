@@ -366,7 +366,7 @@ function analyse_multi_hazard(facilities::AbstractDataFrame, sites::AbstractData
 end
 
 """
-    plot_hazard_raster_facilities(raster, facilities::AbstractDataFrame, state::AbstractString, hazard::AbstractString, longitude_col=:longitude, latitude_col=:latitude, probability_col=Symbol("$(hazard)_probability"), fallback_col=nothing)
+    plot_hazard_raster_facilities(raster, facilities::AbstractDataFrame, state::AbstractString, hazard::AbstractString, longitude_col=:longitude, latitude_col=:latitude, probability_col=Symbol("\$(hazard)_probability"), fallback_col=nothing)
 Generate a heatmap plot of the hazard raster for the specified state and hazard, overlaying the locations of the facilities. Facilities are color-coded based on whether they have a valid hazard probability, a fallback probability, or a missing probability. The plot is saved to the figures directory.
 """
 function plot_hazard_raster_facilities(raster, facilities::AbstractDataFrame, state::AbstractString, hazard::AbstractString, longitude_col=:longitude, latitude_col=:latitude, probability_col=Symbol("$(hazard)_probability"), fallback_col=nothing)

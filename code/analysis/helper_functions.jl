@@ -265,26 +265,3 @@ function extract_hazard_probability(raster, longitude::Real, latitude::Real)
 
     return 0.0 <= value <= 1.0 ? Float64(value) : missing
 end
-
-"""
-    add_hazard_probabilities!(df, rasters)
-
-Extract available hazard probabilities for every location in a DataFrame.
-
-Adds one column per hazard, named `<hazard>_probability`.
-Missing values indicate unavailable raster data or locations outside the raster.
-"""
-function add_hazard_probabilities!(df::DataFrame, rasters; longitude_col=:longitude, latitude_col=:latitude)
-    for hazard in ("fire", "flood")
-        column = Symbol("$(hazard)_probability")
-
-        if haskey(rasters, hazard)
-            raster = rasters[hazard]
-            df[!, column] = [extract_hazard_probability(raster, lon, lat) for (lon, lat) in zip(df[!, longitude_col], df[!, latitude_col])]
-        else
-            df[!, column] = fill(missing, nrow(df))
-        end
-    end
-
-    return df
-end
