@@ -290,97 +290,74 @@ function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
 
     d = DataFrame(df)
 
-    # Restrict analysis to one-year results.
+    # Restrict analysis to one-year results and normalise fields.
     d.analysis_period_years = Int.(d.analysis_period_years)
     filter!(r -> r.analysis_period_years == 1, d)
     isempty(d) && error("No one-year results available for baseline coverage figures.")
 
-    # Normalise categorical columns.
     d.scenario = titlecase.(strip.(string.(d.scenario)))
     d.state = uppercase.(strip.(string.(d.state)))
-
-    # Convert coverage probabilities to Float64.
-    d.normal_coverage_probability = [
-        ismissing(x) ? NaN :
-        x isa Real ? Float64(x) :
-        something(tryparse(Float64, strip(string(x))), NaN)
-        for x in d.normal_coverage_probability
-    ]
-
+    d.normal_coverage_probability = [ismissing(x) ? NaN : x isa Real ? Float64(x) : something(tryparse(Float64, strip(string(x))), NaN) for x in d.normal_coverage_probability]
     filter!(r -> isfinite(r.normal_coverage_probability) && 0 <= r.normal_coverage_probability <= 1, d)
     isempty(d) && error("No valid one-year coverage probabilities available for plotting.")
-
-    # Retain one result per facility, scenario and state.
     unique!(d, [:facility_id, :scenario, :state])
 
+    # Shared scenario, state, and summary statistics across both figures.
     scenarios = titlecase.(string.(SCENARIO_ORDER))
     scenario_labels = [replace(uppercasefirst(lowercase(string(s))), r"^([45])g" => x -> uppercase(x)) for s in SCENARIO_ORDER]
+    active_states = [st for st in STATES if st in d.state]
     state_colours = [:steelblue, :darkorange, :seagreen, :firebrick]
-    scenario_colours = [:steelblue, :darkorange, :seagreen, :firebrick, :mediumpurple, :goldenrod]
+    state_color_map = Dict(st => state_colours[mod1(j, length(state_colours))] for (j, st) in enumerate(active_states))
+    state_labels = ["$(st) (n=$(length(unique(d[d.state .== st, :facility_id]))))" for st in active_states]
+    tier_thresholds = [0.45, 0.75, 0.90]
 
-    # Identify scenarios by their generation labels.
-    scenarios_4g = filter(s -> occursin("4G", s), scenarios)
-    scenarios_5g = filter(s -> occursin("5G", s), scenarios)
+    pooled_stats = Dict(sc => begin vals = filter(isfinite, d[d.scenario .== sc, :normal_coverage_probability]); (q25=quantile(vals, 0.25), q50=median(vals), q75=quantile(vals, 0.75), mean=mean(vals)) end for sc in scenarios if any(d.scenario .== sc))
+    state_means = [begin vals = filter(isfinite, d[(d.scenario .== sc) .& (d.state .== st), :normal_coverage_probability]); isempty(vals) ? NaN : mean(vals) end for sc in scenarios, st in active_states]
 
-    function geographic_plot(generation_scenarios, generation)
-        tick_labels = [scenario_labels[findfirst(==(s), scenarios)] for s in generation_scenarios]
-        p = plot(; xlabel="", ylabel=generation == "4G" ? "Mean facility coverage probability" : "", title="$(generation) deployment scenarios", xlims=(0.75, length(generation_scenarios) + 0.25), ylims=(0, 1.02), xticks=(1:length(generation_scenarios), tick_labels), yticks=0:0.2:1.0, xrotation=15, legend=generation == "4G" ? :bottomright : false, grid=:y, size=(750, 650), left_margin=1Plots.mm, bottom_margin=0Plots.mm, right_margin=2Plots.mm, top_margin=2Plots.mm)
+    # Figure 1: Two-panel (4G vs. 5G) line plot of state mean coverage probability with pooled IQR, median, and mean.
+    function geographic_line_panel(generation_scenarios, generation)
+        idxs = [findfirst(==(s), scenarios) for s in generation_scenarios]
+        p = plot(; xlabel="", ylabel=generation == "4G" ? "Mean facility coverage probability" : "", title="$(generation) deployment scenarios", xlims=(0.75, length(generation_scenarios) + 0.25), ylims=(0, 1.02), xticks=(1:length(generation_scenarios), scenario_labels[idxs]), yticks=0:0.2:1.0, xrotation=15, legend=generation == "4G" ? :bottomright : false, grid=:y, size=(750, 650), left_margin=1Plots.mm, bottom_margin=0Plots.mm, right_margin=2Plots.mm, top_margin=2Plots.mm)
+        hline!(p, tier_thresholds; color=:grey75, linestyle=:dot, linewidth=1.0, label="")
 
-        # Coverage tier reference lines matching Table 4 percentile thresholds (0.45, 0.75, 0.90).
-        hline!(p, [0.45, 0.75, 0.90]; color=:grey75, linestyle=:dot, linewidth=1.0, label="")
-
-        # Background shaded IQR (25th–75th percentile), pooled median, and pooled mean across all states.
-        xs_all = Int[]
-        q25s = Float64[]
-        q50s = Float64[]
-        q75s = Float64[]
-        pooled_means = Float64[]
-        for (i, scenario) in enumerate(generation_scenarios)
-            vals = filter(isfinite, d[d.scenario .== scenario, :normal_coverage_probability])
-            isempty(vals) && continue
-            push!(xs_all, i)
-            push!(q25s, quantile(vals, 0.25))
-            push!(q50s, median(vals))
-            push!(q75s, quantile(vals, 0.75))
-            push!(pooled_means, mean(vals))
-        end
-        if !isempty(xs_all)
-            plot!(p, xs_all, q75s; fillrange=q25s, fillalpha=0.12, fillcolor=:grey60, linealpha=0, label="Pooled IQR (25th–75th pct)")
-            plot!(p, xs_all, q50s; label="Pooled median", color=:grey45, linestyle=:dashdot, linewidth=1.5)
-            plot!(p, xs_all, pooled_means; label="Pooled mean", color=:grey20, linestyle=:dash, linewidth=1.8)
+        valid_pos = [i for (i, sc) in enumerate(generation_scenarios) if haskey(pooled_stats, sc)]
+        valid_scs = [generation_scenarios[i] for i in valid_pos]
+        if !isempty(valid_pos)
+            plot!(p, valid_pos, [pooled_stats[sc].q75 for sc in valid_scs]; fillrange=[pooled_stats[sc].q25 for sc in valid_scs], fillalpha=0.12, fillcolor=:grey60, linealpha=0, label="Pooled IQR (25th–75th pct)")
+            plot!(p, valid_pos, [pooled_stats[sc].q50 for sc in valid_scs]; label="Pooled median", color=:grey45, linestyle=:dashdot, linewidth=1.5)
+            plot!(p, valid_pos, [pooled_stats[sc].mean for sc in valid_scs]; label="Pooled mean", color=:grey20, linestyle=:dash, linewidth=1.8)
         end
 
-        for (j, state) in enumerate(STATES)
-            means = Float64[]
-            positions = Int[]
-            col = state_colours[mod1(j, length(state_colours))]
-            n_state = length(unique(d[d.state .== state, :facility_id]))
-
-            for (i, scenario) in enumerate(generation_scenarios)
-                vals = d[(d.scenario .== scenario) .& (d.state .== state), :normal_coverage_probability]
-                filter!(isfinite, vals)
-                isempty(vals) && continue
-                push!(positions, i)
-                push!(means, mean(vals))
-            end
-
-            isempty(means) && continue
-            plot!(p, positions, means; label="$(state) (n=$(n_state))", color=col, marker=:circle, markersize=5.5, linewidth=2.2)
+        for (j, st) in enumerate(active_states)
+            ys = state_means[idxs, j]
+            mask = isfinite.(ys)
+            any(mask) && plot!(p, (1:length(generation_scenarios))[mask], ys[mask]; label=state_labels[j], color=state_color_map[st], marker=:circle, markersize=5.5, linewidth=2.2)
         end
-
         return p
     end
 
-    p4g = geographic_plot(scenarios_4g, "4G")
-    p5g = geographic_plot(scenarios_5g, "5G")
+    p4g = geographic_line_panel(filter(s -> occursin("4G", s), scenarios), "4G")
+    p5g = geographic_line_panel(filter(s -> occursin("5G", s), scenarios), "5G")
     p_geographic = plot(p4g, p5g; layout=grid(1, 2), size=(1750, 620), left_margin=9Plots.mm, bottom_margin=8Plots.mm, right_margin=0Plots.mm, top_margin=3Plots.mm)
     xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, xlims=(0, 1), ylims=(0, 1), bottom_margin=2Plots.mm, top_margin=2Plots.mm, annotations=[(0.5, 0.2, text("Deployment scenario", font(19, "Computer Modern"), :center))])
-        p_geographic = plot(p_geographic, xlabel_panel; layout=grid(2, 1, heights=[0.93, 0.07]), size=(1750, 620))
+    p_geographic = plot(p_geographic, xlabel_panel; layout=grid(2, 1, heights=[0.93, 0.07]), size=(1750, 620))
     savefig(p_geographic, joinpath(PLOT_PAPER_DIR, "baseline_geographic_comparison.png"))
+
+    # Figure 2: Grouped bar chart of state mean coverage probability with background pooled IQR band and pooled mean line.
+    bar_offsets = length(active_states) == 1 ? [0.0] : collect(range(-0.3, 0.3; length=length(active_states)))
+    bar_ann = [(i + bar_offsets[j], state_means[i, j] + 0.015, text("$(round(state_means[i, j]; digits=2))", font(14, "Computer Modern", :black), :center, :bottom)) for i in eachindex(scenarios), j in eachindex(active_states) if isfinite(state_means[i, j])]
+    bar_colours = reshape([state_color_map[st] for st in active_states], 1, length(active_states))
+
+    p_geographic_bar = plot(1:length(scenarios), [pooled_stats[sc].q75 for sc in scenarios]; fillrange=[pooled_stats[sc].q25 for sc in scenarios], fillalpha=0.14, fillcolor=:grey60, linealpha=0, label="Pooled IQR", xticks=(1:length(scenarios), scenario_labels), xrotation=10, ylabel="Mean facility coverage probability", xlabel="Deployment scenario", xlims=(0.45, length(scenarios) + 0.55), ylims=(0, 1.08), yticks=0:0.2:1.0, legend=:outertop, legend_columns=-1, legendfontsize=12, grid=:y, size=(1850, 740), left_margin=10Plots.mm, bottom_margin=18Plots.mm, right_margin=4Plots.mm, top_margin=2Plots.mm)
+    hline!(p_geographic_bar, tier_thresholds; color=:grey75, linestyle=:dot, linewidth=1.0, label="")
+    groupedbar!(p_geographic_bar, 1:length(scenarios), state_means; bar_position=:dodge, label="", color=bar_colours, annotations=bar_ann)
+    scatter!(p_geographic_bar, fill(NaN, 1, length(active_states)), fill(NaN, 1, length(active_states)); marker=:square, markersize=9, markerstrokecolor=:black, color=bar_colours, label=reshape(state_labels, 1, length(active_states)))
+    plot!(p_geographic_bar, 1:length(scenarios), [pooled_stats[sc].mean for sc in scenarios]; color=:black, linestyle=:dash, linewidth=1.8, marker=:diamond, markersize=5, markercolor=:white, markerstrokecolor=:black, label="Pooled mean")
+    savefig(p_geographic_bar, joinpath(PLOT_PAPER_DIR, "baseline_geographic_comparison_bar.png"))
 
     @info "Saved one-year baseline coverage figures" PLOT_PAPER_DIR facilities=length(unique(d.facility_id)) scenarios=length(unique(d.scenario))
 
-    return (geographic=p_geographic, distributions=p_dist)
+    return (geographic=p_geographic, geographic_bar=p_geographic_bar)
 end
 
 """
