@@ -276,6 +276,33 @@ function save_accessibility_latex_table(results::AbstractDataFrame)
     return nothing
 end
 
+"""
+    prepare_results(df::AbstractDataFrame; required::Vector{Symbol}=Symbol[], period::Union{Nothing,Int}=nothing, prob_cols::Vector{Symbol}=Symbol[], unique_cols::Vector{Symbol}=Symbol[], min_candidates::Bool=false)
+
+Prepares a DataFrame of results for plotting or analysis by validating required columns, filtering by analysis period, converting probability columns to Float64, and optionally filtering for unique rows and minimum candidate assets.
+"""
+function prepare_results(df::AbstractDataFrame; required::Vector{Symbol}=Symbol[], period::Union{Nothing,Int}=nothing, prob_cols::Vector{Symbol}=Symbol[], unique_cols::Vector{Symbol}=Symbol[], min_candidates::Bool=false)
+    all_req = unique(vcat([:state, :scenario, :analysis_period_years], required))
+    missing_cols = setdiff(all_req, propertynames(df))
+    isempty(missing_cols) || error("Missing required columns: $(join(string.(missing_cols), ", "))")
+
+    d = DataFrame(df)
+    d.state = uppercase.(strip.(string.(d.state)))
+    d.scenario = titlecase.(strip.(string.(d.scenario)))
+    d.analysis_period_years = Int.(d.analysis_period_years)
+
+    !isnothing(period) && filter!(r -> r.analysis_period_years == period, d)
+    min_candidates && (:num_candidate_assets in propertynames(d)) && filter!(r -> r.num_candidate_assets > 0, d)
+
+    to_float(x) = ismissing(x) || isnothing(x) ? NaN : x isa Real ? Float64(x) : something(tryparse(Float64, strip(string(x))), NaN)
+    for col in prob_cols
+        d[!, col] = to_float.(d[!, col])
+        filter!(r -> isfinite(r[col]) && 0 <= r[col] <= 1, d)
+    end
+
+    !isempty(unique_cols) && unique!(d, unique_cols)
+    return d
+end
 
 """
     save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
@@ -284,23 +311,8 @@ Saves figures comparing the baseline coverage probabilities of evacuation facili
 Used within the paper to present the results of the baseline coverage analysis.
 """
 function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
-    required = [:facility_id, :scenario, :state, :analysis_period_years, :normal_coverage_probability]
-    missing_cols = setdiff(required, Symbol.(names(df)))
-    isempty(missing_cols) || error("Missing columns: $(join(missing_cols, ", "))")
-
-    d = DataFrame(df)
-
-    # Restrict analysis to one-year results and normalise fields.
-    d.analysis_period_years = Int.(d.analysis_period_years)
-    filter!(r -> r.analysis_period_years == 1, d)
-    isempty(d) && error("No one-year results available for baseline coverage figures.")
-
-    d.scenario = titlecase.(strip.(string.(d.scenario)))
-    d.state = uppercase.(strip.(string.(d.state)))
-    d.normal_coverage_probability = [ismissing(x) ? NaN : x isa Real ? Float64(x) : something(tryparse(Float64, strip(string(x))), NaN) for x in d.normal_coverage_probability]
-    filter!(r -> isfinite(r.normal_coverage_probability) && 0 <= r.normal_coverage_probability <= 1, d)
+    d = prepare_results(df; required=[:facility_id, :normal_coverage_probability], period=1, prob_cols=[:normal_coverage_probability], unique_cols=[:facility_id, :scenario, :state])
     isempty(d) && error("No valid one-year coverage probabilities available for plotting.")
-    unique!(d, [:facility_id, :scenario, :state])
 
     # Shared scenario, state, and summary statistics across both figures.
     scenarios = titlecase.(string.(SCENARIO_ORDER))
@@ -472,157 +484,103 @@ Saves figures comparing the continuity and cutoff probabilities of evacuation fa
 Used within the paper to present the results of the continuity and cutoff probability analysis.
 """
 function save_continuity_cutoff_figures(df::AbstractDataFrame)
-    required = [:facility_id, :state, :scenario, :analysis_period_years, :normal_coverage_probability, :fire_continuity_probability, :flood_continuity_probability, :fire_cutoff_probability, :flood_cutoff_probability]
-    missing_cols = setdiff(required, propertynames(df))
-    isempty(missing_cols) || error("Missing required columns: $(join(string.(missing_cols), ", "))")
-
-    d = DataFrame(df)
-    d.state = uppercase.(strip.(string.(d.state)))
-    d.scenario = titlecase.(strip.(string.(d.scenario)))
-    d.analysis_period_years = Int.(d.analysis_period_years)
-    filter!(r -> !ismissing(r.normal_coverage_probability) && isfinite(r.normal_coverage_probability) && 0 <= r.normal_coverage_probability <= 1, d)
-    unique!(d, [:facility_id, :state, :scenario, :analysis_period_years])
-
-    if isempty(d)
-        @warn "No valid continuity and cutoff probabilities available."
-        return nothing
-    end
+    d = prepare_results(df; required=[:facility_id, :normal_coverage_probability, :fire_continuity_probability, :flood_continuity_probability], prob_cols=[:normal_coverage_probability], unique_cols=[:facility_id, :state, :scenario, :analysis_period_years])
+    isempty(d) && (@warn "No valid continuity and cutoff probabilities available."; return nothing)
 
     hazards = ("fire", "flood")
     hazard_labels = Dict("fire" => "Fire", "flood" => "Flood")
     hazard_colours = Dict("fire" => :dodgerblue, "flood" => :orangered)
-    analysis_periods = sort(unique(d.analysis_period_years))
+    outcome_colours = ["#66BB6A", "#FFC107", "#EF5350"]
+
+    function build_stacked_outcome_panel(scenarios, counts, outcome_order; title="", xlabel="", ylabel="", show_yticks=true, show_legend=false, size=(1750, 500), left_margin=10Plots.mm, right_margin=4Plots.mm, top_margin=0Plots.mm, bottom_margin=12Plots.mm)
+        pcts = 100.0 .* counts ./ max.(1, vec(sum(counts; dims=2)))
+        ytick_labels = show_yticks ? [replace(uppercasefirst(lowercase(s)), r"^([45])g" => x -> uppercase(x)) for s in scenarios] : fill("", length(scenarios))
+        p = plot(; title=title, xlabel=xlabel, ylabel=ylabel, yticks=(1:length(scenarios), ytick_labels), xticks=0:10:100, ylims=(0.45, length(scenarios) + 0.55), xlims=(-9.5, 109.5), legend=show_legend ? :outertop : false, legend_columns=3, legendfontsize=13, grid=:x, size=size, left_margin=left_margin, bottom_margin=bottom_margin, right_margin=right_margin, top_margin=top_margin)
+        ann = Tuple{Float64,Float64,Plots.PlotText}[]
+
+        for (j, outcome) in enumerate(outcome_order)
+            left = j == 1 ? zeros(Float64, length(scenarios)) : vec(sum(pcts[:, 1:(j-1)]; dims=2))
+            right = left .+ pcts[:, j]
+            labeled = false
+
+            for i in eachindex(scenarios)
+                seg_width = right[i] - left[i]
+                seg_width <= 0 && continue
+                plot!(p, [left[i], right[i], right[i], left[i]], [i - 0.34, i - 0.34, i + 0.34, i + 0.34]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label=(show_legend && !labeled) ? outcome : "")
+                labeled = true
+
+                mid_x = left[i] + seg_width / 2
+                if seg_width >= 16.0
+                    push!(ann, (mid_x, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%\\ ($(counts[i, j]))}"), font(13, :black), :center)))
+                elseif seg_width >= 4.5
+                    push!(ann, (mid_x, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%}"), font(13, :black), :center)))
+                else
+                    go_left = mid_x < 50.0
+                    box_w, box_h, head_w, head_h = 5.4, 0.24, 0.85, 0.085
+                    box_r = go_left ? -2.2 : 102.2 + box_w
+                    box_l = box_r - box_w
+                    tip_x = go_left ? box_r : box_l
+                    base_x = go_left ? box_r + head_w : box_l - head_w
+                    plot!(p, [mid_x, base_x], [Float64(i), Float64(i)]; color=:black, linewidth=1.0, label="")
+                    plot!(p, [tip_x, base_x, base_x], [Float64(i), i - head_h, i + head_h]; seriestype=:shape, fillcolor=:black, linecolor=:black, linewidth=0.5, label="")
+                    plot!(p, [box_l, box_r, box_r, box_l], [i - box_h, i - box_h, i + box_h, i + box_h]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label="")
+                    push!(ann, ((box_l + box_r) / 2, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%}"), font(13, :black), :center)))
+                end
+            end
+        end
+
+        annotate!(p, ann)
+        return p
+    end
 
     # Figure 1: Baseline coverage versus continuity, separated by hazard and analysis period.
-    for N in analysis_periods
+    for N in sort(unique(d.analysis_period_years))
         period_data = filter(:analysis_period_years => ==(N), d)
         p1 = plot(; xlabel="Baseline coverage", ylabel="Continuity probability", xlims=(0, 1), ylims=(0, 1), legend=:topleft, size=(750, 750), aspect_ratio=:equal, left_margin=0Plots.mm, right_margin=3Plots.mm, top_margin=0Plots.mm, bottom_margin=0Plots.mm, framestyle=:box, dpi=300)
         plot!(p1, [0, 1], [0, 1]; color=:black, linestyle=:dash, linewidth=1.5, label="No reduction from baseline")
-
         for hazard in hazards
-            continuity_col = Symbol("$(hazard)_continuity_probability")
-            rows = filter(r -> !ismissing(r[continuity_col]) && isfinite(r[continuity_col]) && 0 <= r[continuity_col] <= 1, period_data)
-            isempty(rows) && continue
-            scatter!(p1, rows.normal_coverage_probability, rows[!, continuity_col]; label=hazard_labels[hazard], color=hazard_colours[hazard], markersize=3, alpha=0.45, markerstrokewidth=0)
+            col = Symbol("$(hazard)_continuity_probability")
+            rows = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_data)
+            !isempty(rows) && scatter!(p1, rows.normal_coverage_probability, rows[!, col]; label=hazard_labels[hazard], color=hazard_colours[hazard], markersize=3, alpha=0.45, markerstrokewidth=0)
         end
-
         savefig(p1, joinpath(PLOT_PAPER_DIR, "continuity_vs_baseline_coverage_$(N)_years.png"))
     end
 
-    # Figure 2: ECDFs of continuity and cutoff probabilities, separated by hazard and analysis period.
-    for N in analysis_periods
-        period_data = filter(:analysis_period_years => ==(N), d)
-        p2 = plot(; xlabel="Probability", ylabel="Cumulative proportion", xlims=(0, 1), ylims=(0, 1), legend=:bottomright, size=(750, 750), left_margin=0Plots.mm, bottom_margin=0Plots.mm, top_margin=2Plots.mm, right_margin=3Plots.mm)
+    period_1yr = filter(:analysis_period_years => ==(1), d)
+    isempty(period_1yr) && (@warn "No results available for the 1-year analysis period."; return nothing)
+    shared_scenarios = [s for s in reverse(SCENARIO_ORDER) if s in period_1yr.scenario]
 
-        for hazard in hazards
-            continuity_col = Symbol("$(hazard)_continuity_probability")
-            cutoff_col = Symbol("$(hazard)_cutoff_probability")
-            continuity_values = sort(filter(x -> !ismissing(x) && isfinite(x) && 0 <= x <= 1, period_data[!, continuity_col]))
-            cutoff_values = sort(filter(x -> !ismissing(x) && isfinite(x) && 0 <= x <= 1, period_data[!, cutoff_col]))
-
-            if !isempty(continuity_values)
-                plot!(p2, continuity_values, (1:length(continuity_values)) ./ length(continuity_values); seriestype=:steppost, linewidth=2, label="Continuity — $(hazard_labels[hazard])", color=hazard_colours[hazard])
-            end
-
-            if !isempty(cutoff_values)
-                plot!(p2, cutoff_values, (1:length(cutoff_values)) ./ length(cutoff_values); seriestype=:steppost, linewidth=2, label="Cutoff — $(hazard_labels[hazard])", color=hazard_colours[hazard], linestyle=:dash)
-            end
-        end
-
-        savefig(p2, joinpath(PLOT_PAPER_DIR, "continuity_cutoff_distributions_$(N)_years.png"))
+    function outcome_counts(sub, order, classify_fn)
+        u = unique(sub, [:facility_id, :state, :scenario])
+        labels = [classify_fn(r) for r in eachrow(u)]
+        return [count((u.scenario .== s) .& (labels .== o)) for s in shared_scenarios, o in order]
     end
 
-    # Figure 3: Facility continuity outcomes by deployment scenario across all states (1 year).
-    outcome_order = ["Full continuity", "Partial continuity", "Complete cutoff"]
-    outcome_colours = ["#66BB6A", "#FFC107", "#D32F2F"]
-    period_data = filter(:analysis_period_years => ==(1), d)
-
-    if isempty(period_data)
-        @warn "No results available for the 1-year analysis period."
-    else
-        hazard_plots = Plots.Plot[]
-        shared_scenarios = [s for s in reverse(SCENARIO_ORDER) if s in period_data.scenario]
-
-        for (hazard_idx, hazard) in enumerate(hazards)
-            continuity_col = Symbol("$(hazard)_continuity_probability")
-            hazard_data = filter(r -> !ismissing(r[continuity_col]) && isfinite(r[continuity_col]) && 0 <= r[continuity_col] <= 1, period_data)
-
-            if isempty(hazard_data)
-                p = plot(; title="", framestyle=:none, grid=false)
-                annotate!(p, 0.5, 0.5, text("No data available", 12))
-                push!(hazard_plots, p)
-                continue
-            end
-
-            facility_outcomes = select(hazard_data, [:facility_id, :state, :scenario, :normal_coverage_probability, continuity_col])
-            rename!(facility_outcomes, continuity_col => :continuity_probability)
-            unique!(facility_outcomes, [:facility_id, :state, :scenario])
-            facility_outcomes.outcome = [p <= 1e-10 && b > 1e-10 ? "Complete cutoff" : p < b - 1e-10 ? "Partial continuity" : "Full continuity" for (p, b) in zip(facility_outcomes.continuity_probability, facility_outcomes.normal_coverage_probability)]
-
-            scenarios = shared_scenarios
-            counts = [count((facility_outcomes.scenario .== s) .& (facility_outcomes.outcome .== outcome)) for s in scenarios, outcome in outcome_order]
-
-            p = plot(; title=uppercasefirst(hazard), xlabel="", ylabel=hazard_idx == 1 ? "Deployment scenario" : "", yticks=(1:length(scenarios), hazard_idx == 1 ? [uppercasefirst(s) for s in scenarios] : fill("", length(scenarios))), ylims=(0.5, length(scenarios) + 0.5), xlims=(0, max(1, maximum(sum(counts; dims=2)) * 1.05)), legend=hazard_idx == 1 ? :topleft : false, grid=:x, left_margin=8Plots.mm, bottom_margin=3Plots.mm, right_margin=4Plots.mm, top_margin=0Plots.mm)
-
-            for (j, outcome) in enumerate(outcome_order)
-                left = j == 1 ? zeros(Int, length(scenarios)) : vec(sum(counts[:, 1:(j-1)]; dims=2))
-                right = left .+ counts[:, j]
-
-                for i in eachindex(scenarios)
-                    right[i] <= left[i] && continue
-                    plot!(p, [left[i], right[i], right[i], left[i]], [i - 0.4, i - 0.4, i + 0.4, i + 0.4]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label=i == 1 ? outcome : "")
-                end
-            end
-
-            push!(hazard_plots, p)
+    # Figure 2: Facility continuity outcomes by deployment scenario across all states (1 year).
+    continuity_order = ["Full continuity", "Partial continuity", "Complete cutoff"]
+    hazard_panels = Plots.Plot[]
+    for (idx, hazard) in enumerate(hazards)
+        col = Symbol("$(hazard)_continuity_probability")
+        hdata = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_1yr)
+        if isempty(hdata)
+            push!(hazard_panels, plot(; title=uppercasefirst(hazard), framestyle=:none, grid=false, annotations=[(0.5, 0.5, text("No data available", 12))]))
+            continue
         end
-
-        p_all = plot(hazard_plots...; layout=grid(1, 2), size=(2000, 550), top_margin=4Plots.mm, margins=0Plots.mm)
-
-        # Reduce horizontal spacing.
-        plot!(p_all; left_margin=0Plots.mm, right_margin=-5Plots.mm, subplot=1)
-        plot!(p_all; left_margin=-8Plots.mm, right_margin=0Plots.mm, subplot=2)
-
-        # Shared horizontal axis label.
-        xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, margin=0Plots.mm, annotations=[(0.5, 0.5, text("Number of facilities across all states", 19, :center))])
-        p_final = plot(p_all, xlabel_panel; layout=grid(2, 1; heights=[0.94, 0.06]), size=(2000, 550), margin=0Plots.mm)
-
-        savefig(p_final, joinpath(PLOT_PAPER_DIR, "fire_flood_continuity_outcomes_all_states_1_year.png"))
+        counts = outcome_counts(hdata, continuity_order, r -> r[col] <= 1e-10 && r.normal_coverage_probability > 1e-10 ? "Complete cutoff" : r[col] < r.normal_coverage_probability - 1e-10 ? "Partial continuity" : "Full continuity")
+        push!(hazard_panels, build_stacked_outcome_panel(shared_scenarios, counts, continuity_order; title=uppercasefirst(hazard), ylabel=idx == 1 ? "Deployment scenario (n = $(sum(counts[1, :])))" : "", show_yticks=idx == 1, left_margin=idx == 1 ? 8Plots.mm : 0Plots.mm, right_margin=2Plots.mm, top_margin=2Plots.mm, bottom_margin=2Plots.mm))
     end
 
-    # Figure 4: Baseline coverage outcomes across all states by deployment scenario (1 year).
+    legend_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, xlims=(0, 1), ylims=(0, 1), legend=:top, legend_columns=3, legendfontsize=13, margin=0Plots.mm)
+    foreach(j -> plot!(legend_panel, [NaN], [NaN]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label=continuity_order[j]), eachindex(continuity_order))
+    xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, margin=0Plots.mm, annotations=[(0.5, 0.5, text("Percentage of facilities across all states (%)", font(17, "Computer Modern"), :center))])
+    p_continuity = plot(legend_panel, plot(hazard_panels...; layout=grid(1, 2), margin=0Plots.mm), xlabel_panel; layout=grid(3, 1; heights=[0.11, 0.82, 0.07]), size=(2200, 560), margin=0Plots.mm)
+    savefig(p_continuity, joinpath(PLOT_PAPER_DIR, "fire_flood_continuity_outcomes_all_states_1_year.png"))
+
+    # Figure 3: Baseline coverage outcomes across all states by deployment scenario (1 year).
     coverage_order = ["Full coverage", "Partial coverage", "No coverage"]
-    coverage_colours = ["#66BB6A", "#FFC107", "#D32F2F"]
-    period_data = filter(:analysis_period_years => ==(1), d)
-
-    if isempty(period_data)
-        @warn "No results available for the 1-year baseline coverage figure."
-    else
-        facility_coverage = select(period_data, [:facility_id, :state, :scenario, :normal_coverage_probability])
-        unique!(facility_coverage, [:facility_id, :state, :scenario])
-
-        facility_coverage.coverage_outcome = [p >= 1.0 - 1e-10 ? "Full coverage" : p <= 1e-10 ? "No coverage" : "Partial coverage" for p in facility_coverage.normal_coverage_probability]
-
-        scenarios = [s for s in reverse(SCENARIO_ORDER) if s in facility_coverage.scenario]
-        counts = [count((facility_coverage.scenario .== s) .& (facility_coverage.coverage_outcome .== outcome)) for s in scenarios, outcome in coverage_order]
-
-        p4 = plot(; xlabel="Number of facilities across all states", ylabel="Deployment scenario", yticks=(1:length(scenarios), [uppercasefirst(s) for s in scenarios]), ylims=(0.5, length(scenarios) + 0.5), xlims=(0, max(1, maximum(sum(counts; dims=2)) * 1.05)), legend=:topright, grid=:x, size=(1400, 600), left_margin=8Plots.mm, bottom_margin=10Plots.mm, right_margin=6Plots.mm, top_margin=5Plots.mm)
-
-        for (j, outcome) in enumerate(coverage_order)
-            left = j == 1 ? zeros(Int, length(scenarios)) : vec(sum(counts[:, 1:(j-1)]; dims=2))
-            right = left .+ counts[:, j]
-
-            for i in eachindex(scenarios)
-                right[i] <= left[i] && continue
-                plot!(p4, [left[i], right[i], right[i], left[i]], [i - 0.4, i - 0.4, i + 0.4, i + 0.4]; seriestype=:shape, fillcolor=coverage_colours[j], linecolor=:black, linewidth=1, label=i == 1 ? outcome : "")
-            end
-        end
-
-        savefig(p4, joinpath(PLOT_PAPER_DIR, "baseline_coverage_outcomes_all_states_1_year.png"))
-    end
-
-    @info "Saved continuity and cutoff figures"
-    return nothing
+    cov_counts = outcome_counts(period_1yr, coverage_order, r -> r.normal_coverage_probability >= 1.0 - 1e-10 ? "Full coverage" : r.normal_coverage_probability <= 1e-10 ? "No coverage" : "Partial coverage")
+    p_baseline = build_stacked_outcome_panel(shared_scenarios, cov_counts, coverage_order; xlabel="Percentage of facilities across all states (%)", ylabel="Deployment scenario (n = $(sum(cov_counts[1, :])))", show_yticks=true, show_legend=true)
+    savefig(p_baseline, joinpath(PLOT_PAPER_DIR, "baseline_coverage_outcomes_all_states_1_year.png"))
 end
 
 """
