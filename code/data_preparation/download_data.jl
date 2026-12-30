@@ -43,11 +43,11 @@ function download_data()
     end
 
     # === INFRASTRUCTURE DATASETS ===
-    mkpath("data/infrastructure")
+    mkpath("data/raw/infrastructure")
     
-    download_file(arcgis_geojson_url("d5eae2d7c9e54581a5f19d7e95b9883b"),"data/infrastructure/substations.geojson")
+    download_file(arcgis_geojson_url("d5eae2d7c9e54581a5f19d7e95b9883b"),"data/raw/infrastructure/substations.geojson")
 
-    download_file(arcgis_geojson_url("70f23e91102a4d6899a776d093fa08ef"), "data/infrastructure/power_lines.geojson")
+    download_file(arcgis_geojson_url("70f23e91102a4d6899a776d093fa08ef"), "data/raw/infrastructure/power_lines.geojson")
 
     # === EVACUATION DATASETS ===
     download_file("https://services6.arcgis.com/OWiNqVszgclESSTd/arcgis/rest/services/Nearby_Safer_Places/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson", "data/evacuation_datasets/tasmania.geojson")
