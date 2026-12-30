@@ -387,3 +387,83 @@ function load_powerlines(path::AbstractString=joinpath(INFRASTRUCTURE_DIR, "Powe
 end
 
 
+"""
+    _point_to_segment_distance(px, py, x1, y1, x2, y2)
+
+Euclidean distance from point `(px, py)` to segment `[(x1, y1), (x2, y2)]`.
+"""
+function _point_to_segment_distance(px::Real, py::Real, x1::Real, y1::Real, x2::Real, y2::Real)
+    dx = x2 - x1
+    dy = y2 - y1
+    len_sq = dx * dx + dy * dy
+    if len_sq == 0.0
+        return hypot(px - x1, py - y1)
+    end
+    t = clamp(((px - x1) * dx + (py - y1) * dy) / len_sq, 0.0, 1.0)
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    return hypot(px - proj_x, py - proj_y)
+end
+
+
+"""
+    map_sites_to_power!(sites::DataFrame, substations::DataFrame, powerlines::DataFrame)
+
+Map each telecom site to its nearest substation `s(t)` and nearest >= 66 kV powerline segment `l(t)` in EPSG:3577.
+using Base.Threads  # or just use Threads.@threads directly
+"""
+function map_sites_to_power!(sites::DataFrame, substations::DataFrame, powerlines::DataFrame)
+    n_sites = nrow(sites)
+    sub_idx = Vector{Int}(undef, n_sites)
+    sub_dist = Vector{Float64}(undef, n_sites)
+    line_idx = Vector{Int}(undef, n_sites)
+    line_dist = Vector{Float64}(undef, n_sites)
+
+    sx_vec, sy_vec = substations.x, substations.y
+    lx1, ly1, lx2, ly2 = powerlines.x1, powerlines.y1, powerlines.x2, powerlines.y2
+
+    # Pre-project site coordinates outside the loop (Proj transforms aren't always thread-safe)
+    site_xy = [WGS84_TO_AU_ALBERS(Float64(sites.longitude[i]), Float64(sites.latitude[i])) for i in 1:n_sites]
+
+    Threads.@threads for i in 1:n_sites
+        px, py = site_xy[i]
+
+        best_sd = Inf
+        best_si = 1
+        @inbounds for j in eachindex(sx_vec)
+            d = hypot(px - sx_vec[j], py - sy_vec[j])
+            if d < best_sd
+                best_sd = d
+                best_si = j
+            end
+        end
+        sub_idx[i] = best_si
+        sub_dist[i] = best_sd
+
+        best_ld = Inf
+        best_li = 1
+        @inbounds for j in eachindex(lx1)
+            # Skip if segment is definitely further than best_ld
+            (px < min(lx1[j], lx2[j]) - best_ld || px > max(lx1[j], lx2[j]) + best_ld ||
+                py < min(ly1[j], ly2[j]) - best_ld || py > max(ly1[j], ly2[j]) + best_ld) && continue
+
+            d = _point_to_segment_distance(px, py, lx1[j], ly1[j], lx2[j], ly2[j])
+            if d < best_ld
+                best_ld = d
+                best_li = j
+            end
+        end
+        line_idx[i] = best_li
+        line_dist[i] = best_ld
+    end
+
+    sites.nearest_substation_idx = sub_idx
+    sites.nearest_substation_id = substations.substation_id[sub_idx]
+    sites.nearest_substation_dist_m = sub_dist
+    sites.nearest_powerline_seg_idx = line_idx
+    sites.nearest_powerline_id = powerlines.line_id[line_idx]
+    sites.nearest_powerline_dist_m = line_dist
+
+    @info "Mapped telecom sites to nearest power assets" sites=n_sites median_sub_dist_km=round(median(sub_dist)/1000; digits=2) median_line_dist_km=round(median(line_dist)/1000; digits=2)
+    return sites
+end
