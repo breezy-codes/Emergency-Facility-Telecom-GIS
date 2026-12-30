@@ -1,19 +1,16 @@
-using ArchGDAL
-using Printf
-using Statistics
-
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
 const STATE = "TAS"
 
-const INPUT_DIR = "$(FLOOD_DIR)/TAS_depth"
+const INPUT_DIR = "$(RAW_DIR)/flood_history/TAS_depth"
 const BOUNDARY_PATH = "$(BOUNDARY_DIR)/tasmania_boundary.geojson"
 
-const FLOOD_DEPTH_THRESHOLD = 1  # metres; 1 cm
+const FLOOD_DEPTH_THRESHOLD = 10  # metres
 
 const OUTPUT_DIR = joinpath("data", "flood_history")
+const EVENTS_DIR = joinpath(OUTPUT_DIR, "events")
 const PROJECTED_DIR = joinpath(RAW_DIR, "flood_history", "projected")
 const TEMP_DIR = joinpath(RAW_DIR, "flood_history", "temporary")
 
@@ -22,6 +19,11 @@ const MASK_TIF = joinpath(TEMP_DIR, "tasmania_mask.tif")
 const OUTPUT_TIF = joinpath(OUTPUT_DIR, "tas_flood_event_frequency_250m.tif")
 
 const NODATA = -9999.0
+const EVENT_NODATA = UInt8(255)
+
+mkpath(EVENTS_DIR)
+mkpath(PROJECTED_DIR)
+mkpath(TEMP_DIR)
 
 # ============================================================
 # CHECK GDAL INSTALLATION
@@ -110,7 +112,6 @@ println("Valid state cells: ", count(mask .> 0))
 # ============================================================
 
 # Always use the dimensions returned by ArchGDAL for Julia arrays.
-
 array_size = size(mask)
 
 # Number of events in which each cell was flooded.
@@ -162,6 +163,19 @@ for (event_number, input_file) in enumerate(event_files)
     # Update counts.
     valid_event_count .+= UInt16.(valid_cells)
     flood_count .+= UInt16.(flooded_cells)
+
+    # Save binary event raster (0 = valid dry, 1 = flooded > threshold, 255 = nodata).
+    event_binary = fill(EVENT_NODATA, array_size)
+    event_binary[valid_cells] .= UInt8(0)
+    event_binary[flooded_cells] .= UInt8(1)
+
+    event_out_tif = joinpath(EVENTS_DIR, "$(event_name)_250m.tif")
+    run(`gdal_translate -q -ot Byte -a_nodata $(Int(EVENT_NODATA)) -co COMPRESS=LZW -co TILED=YES $MASK_TIF $event_out_tif`)
+    ArchGDAL.read(event_out_tif, flags=ArchGDAL.OF_UPDATE) do dataset
+        band = ArchGDAL.getband(dataset, 1)
+        ArchGDAL.write!(band, event_binary)
+        ArchGDAL.setnodatavalue!(band, Float64(EVENT_NODATA))
+    end
 
     println("  Valid cells: ", count(valid_cells))
     println("  Flooded cells: ", count(flooded_cells))
@@ -221,6 +235,7 @@ println("============================================")
 
 println("State: Tasmania")
 println("Output: ", OUTPUT_TIF)
+println("Events directory: ", EVENTS_DIR)
 println("CRS: ", TARGET_CRS)
 println("Cell size: ", CELL_SIZE, " m")
 println("Raster dimensions: ", ncols, " × ", nrows)
