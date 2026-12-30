@@ -45,9 +45,6 @@ const FIRE_STATES = Dict(
     )
 )
 
-mkpath(PROJECTED_DIR)
-mkpath(TEMP_DIR)
-
 # ============================================================
 # CHECK GDAL INSTALLATION
 # ============================================================
@@ -83,6 +80,10 @@ function build_fire_rastors(state)
 
     MASK_TIF = joinpath(TEMP_DIR, "$(lowercase(state))_mask.tif")
     OUTPUT_TIF = joinpath(BUSHFIRE_DIR, "$(lowercase(state))_annual_fire_probability_$(Int(CELL_SIZE))m.tif")
+    EVENTS_DIR = joinpath(BUSHFIRE_DIR, "events", lowercase(state))
+    mkpath(EVENTS_DIR)
+    mkpath(PROJECTED_DIR)
+    mkpath(TEMP_DIR)
 
 
     println("\n============================================")
@@ -221,7 +222,7 @@ function build_fire_rastors(state)
 
         year % 10 == 0 && println("Processing season: ", season_label)
 
-        season_tif = joinpath(TEMP_DIR, "season_$year.tif")
+        season_tif = joinpath(EVENTS_DIR, "season_$(year).tif")
 
         # Rasterise all fire polygons from this season.
         # Multiple polygons in the same cell still produce a value of 1.
@@ -234,9 +235,6 @@ function build_fire_rastors(state)
 
         # Count each cell at most once per season
         season_count .+= UInt16.(season_data .> 0)
-
-        # Remove temporary raster
-        rm(season_tif; force=true)
     end
 
     # ============================================================
@@ -297,6 +295,7 @@ function build_fire_rastors(state)
 
     println("State: ", state)
     println("Output: ", OUTPUT_TIF)
+    println("Events directory: ", EVENTS_DIR)
     println("CRS: ", TARGET_CRS)
     println("Cell size: ", CELL_SIZE, " m")
     println("Raster dimensions: ", ncols, " × ", nrows)
@@ -319,3 +318,8 @@ function build_fire_rastors(state)
     println("Percentage non-zero: ", percentage_nonzero, "%")
     println("--------------------------------------------")
 end
+
+build_fire_rastors("NSW")
+build_fire_rastors("VIC")
+build_fire_rastors("SA")
+build_fire_rastors("TAS")
