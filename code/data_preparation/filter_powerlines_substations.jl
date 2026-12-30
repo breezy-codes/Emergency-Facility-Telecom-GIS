@@ -37,7 +37,6 @@ function filter_geojson_by_states(
     hasproperty(data, :name) && (out["name"] = data.name)
     hasproperty(data, :crs) && (out["crs"] = data.crs)
 
-    mkpath(dirname(output_path))
     open(output_path, "w") do io
         JSON3.write(io, out)
     end
@@ -47,11 +46,11 @@ function filter_geojson_by_states(
 end
 
 filter_geojson_by_states(
-    joinpath(POWER_LINES_DIR, "Power_Lines.geojson"),
-    joinpath(POWER_LINES_DIR, "Power_Lines_study_states.geojson"),
+    joinpath(INFRASTRUCTURE_DIR, "Power_Lines.geojson"),
+    joinpath(INFRASTRUCTURE_DIR, "Power_Lines_study_states.geojson"),
 )
 
 filter_geojson_by_states(
-    joinpath(SUBSTATION_DIR, "Substations.geojson"),
-    joinpath(SUBSTATION_DIR, "Substations_study_states.geojson"),
+    joinpath(INFRASTRUCTURE_DIR, "Substations.geojson"),
+    joinpath(INFRASTRUCTURE_DIR, "Substations_study_states.geojson"),
 )

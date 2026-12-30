@@ -13,6 +13,7 @@ directories = [
     "data/evacuation_datasets",
     "data/fire_history",
     "data/flood_history",
+    "data/infrastructure",
     "data/telecommunications_datasets",
     "data/boundaries",
     "results",
@@ -57,3 +58,5 @@ include("data_preparation/flood_history_to_tif.jl")
 
 # Generate interactive country map
 run_python("country_map.py")
+
+include("data_preparation/filter_powerlines_substations.jl")
