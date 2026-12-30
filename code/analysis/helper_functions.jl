@@ -1,3 +1,6 @@
+using ArchGDAL
+using Base.Threads
+
 struct PolygonSpatialIndex{T,P}
     tree::T
     polygons::P
@@ -27,7 +30,7 @@ _get(obj, key::Symbol, default=nothing) = hasproperty(obj, key) ? getproperty(ob
 _get_or(obj, key::Symbol, default) = something(_get(obj, key), default)
 
 _number_or_nothing(::Nothing) = nothing
-_number_or_nothing(x) = (v = tryparse(Float64, strip(string(x))); v !== nothing && isfinite(v) ? v : nothing)
+_number_or_nothing(x) = (v=tryparse(Float64, strip(string(x))); v !== nothing && isfinite(v) ? v : nothing)
 
 _carrier_string(value) = string(value)
 _carrier_string(value::AbstractVector) = join(_carrier_string.(value), ';')
@@ -211,12 +214,12 @@ function load_hazard_rasters(state::AbstractString)
 
     config = Dict(
         "fire" => (
-            path = joinpath(BUSHFIRE_DIR, "$(lowercase(state))_annual_fire_probability_250m.tif"),
-            threshold = nothing,
+            path=joinpath(BUSHFIRE_DIR, "$(lowercase(state))_annual_fire_probability_250m.tif"),
+            threshold=nothing,
         ),
         "flood" => (
-            path = state == "TAS" ? joinpath(FLOOD_PATH, "tas_flood_event_frequency_250m.tif") : nothing,
-            threshold = 1.0,
+            path=state == "TAS" ? joinpath(FLOOD_PATH, "tas_flood_event_frequency_250m.tif") : nothing,
+            threshold=1.0,
         ),
     )
 
@@ -265,3 +268,122 @@ function extract_hazard_probability(raster, longitude::Real, latitude::Real)
 
     return 0.0 <= value <= 1.0 ? Float64(value) : missing
 end
+
+
+# ============================================================
+# LOAD POWER INFRASTRUCTURE (SUBSTATIONS & >= 66 kV LINES)
+# ============================================================
+
+"""
+    load_substations(path::AbstractString=joinpath(INFRASTRUCTURE_DIR, "Substations_study_states.geojson"))
+
+Load electricity substation point features from a GeoJSON file.
+Returns a DataFrame with `substation_id`, `name`, `state`, `latitude`, `longitude`, `x`, `y`.
+"""
+function load_substations(path::AbstractString=joinpath(INFRASTRUCTURE_DIR, "Substations_study_states.geojson"))
+    isfile(path) || error("Substations file not found: $path")
+    data = _json(path)
+    hasproperty(data, :features) || error("Expected a GeoJSON FeatureCollection in $path")
+
+    rows = NamedTuple[]
+    counter = 0
+
+    for feature in data.features
+        geom = _get(feature, :geometry, nothing)
+        geom === nothing && continue
+        _geometry_type(geom) === :Point || continue
+        coords = geom.coordinates
+        _valid_coordinates(coords) || continue
+
+        counter += 1
+        lon, lat = Float64(coords[1]), Float64(coords[2])
+        x, y = WGS84_TO_AU_ALBERS(lon, lat)
+        props = _get(feature, :properties, NamedTuple())
+        sid = string(_get_or(feature, :id, _get_or(props, :OBJECTID, _get_or(props, :fid, counter))))
+
+        push!(rows, (
+            substation_id=sid,
+            name=string(_get_or(props, :NAME, _get_or(props, :name, "Substation $sid"))),
+            state=string(_get_or(props, :STATE, _get_or(props, :state, ""))),
+            latitude=lat,
+            longitude=lon,
+            x=x,
+            y=y,
+        ))
+    end
+
+    isempty(rows) && error("No substation Point features loaded from $path")
+    df = DataFrame(rows)
+    unique!(df, :substation_id)
+    @info "Substations loaded" count=nrow(df) path=path
+    return df
+end
+
+"""
+    _extract_line_strings(geometry)
+
+Yield vectors of `[lon, lat]` coordinate pairs from LineString or MultiLineString GeoJSON geometries.
+"""
+function _extract_line_strings(geometry)
+    gtype = _geometry_type(geometry)
+    if gtype === :LineString
+        return (geometry.coordinates,)
+    elseif gtype === :MultiLineString
+        return geometry.coordinates
+    else
+        return ()
+    end
+end
+
+"""
+    load_powerlines(path::AbstractString=joinpath(INFRASTRUCTURE_DIR, "Power_Lines_study_states.geojson"))
+
+Load >= 66 kV power line features from a GeoJSON file as projected line segments in EPSG:3577.
+Returns a DataFrame with `segment_id`, `line_id`, `name`, `state`, `x1`, `y1`, `x2`, `y2`.
+"""
+function load_powerlines(path::AbstractString=joinpath(INFRASTRUCTURE_DIR, "Power_Lines_study_states.geojson"))
+    isfile(path) || error("Power lines file not found: $path")
+    data = _json(path)
+    hasproperty(data, :features) || error("Expected a GeoJSON FeatureCollection in $path")
+
+    rows = NamedTuple[]
+    line_counter = 0
+    seg_counter = 0
+
+    for feature in data.features
+        geom = _get(feature, :geometry, nothing)
+        geom === nothing && continue
+
+        line_counter += 1
+        props = _get(feature, :properties, NamedTuple())
+        lid = string(_get_or(feature, :id, _get_or(props, :OBJECTID, _get_or(props, :fid, line_counter))))
+        name = string(_get_or(props, :NAME, _get_or(props, :name, "Line $lid")))
+        state = string(_get_or(props, :STATE, _get_or(props, :state, "")))
+
+        for coords in _extract_line_strings(geom)
+            length(coords) < 2 && continue
+            for i in 1:(length(coords)-1)
+                p1, p2 = coords[i], coords[i+1]
+                (_valid_coordinates(p1) && _valid_coordinates(p2)) || continue
+                x1, y1 = WGS84_TO_AU_ALBERS(Float64(p1[1]), Float64(p1[2]))
+                x2, y2 = WGS84_TO_AU_ALBERS(Float64(p2[1]), Float64(p2[2]))
+                seg_counter += 1
+                push!(rows, (
+                    segment_id=seg_counter,
+                    line_id=lid,
+                    name=name,
+                    state=state,
+                    x1=x1, y1=y1,
+                    x2=x2, y2=y2,
+                ))
+            end
+        end
+    end
+
+    isempty(rows) && error("No powerline LineString/MultiLineString segments loaded from $path")
+    df = DataFrame(rows)
+    @info "Powerline segments loaded" segments=nrow(df) lines=line_counter path=path
+    return df
+end
+
+
