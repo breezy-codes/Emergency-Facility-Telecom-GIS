@@ -3,24 +3,34 @@
 # ============================================================
 
 # Data directories
+const RAW_DIR = "data/raw"
+
+const TOWERS_DIR = "data/telecommunications_datasets"
 const TELCO_SITES_PATH = "data/telecommunications_datasets/cell_tower_dataset.json"
 const EVACUATION_DIR = "data/evacuation_datasets"
+const POWER_LINES_DIR = "data/power_lines"
+const SUBSTATION_DIR = "data/power_substations"
+
 const BUSHFIRE_DIR = "data/fire_history"
-const FLOOD_VIC_PATH = "data/flood_history"
+const FIRE_RAW_DIR = "data/raw/fire_history"
+
+const FLOOD_DIR = "data/flood_history"
+
 const BOUNDARY_DIR = "data/boundaries"
 
 # Results directories
 const OUTPUT_DIR = "results"
 const ANALYSIS_DIR = "results"
-const FIGURES_DIR = joinpath("figures")
 const PLOT_DIR = joinpath(ANALYSIS_DIR, "plots")
 const PLOT_PAPER_DIR = joinpath(ANALYSIS_DIR, "paper")
 
+mkpath(TOWERS_DIR)
+mkpath(BOUNDARY_DIR)
 mkpath(OUTPUT_DIR)
 mkpath(ANALYSIS_DIR)
-mkpath(FIGURES_DIR)
 mkpath(PLOT_DIR)
 mkpath(PLOT_PAPER_DIR)
+mkpath(RAW_DIR)
 
 # ============================================================
 # STATE SETTINGS
