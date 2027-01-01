@@ -1,3 +1,5 @@
+using Serialization
+
 const RESULTS_PATH = joinpath(ANALYSIS_DIR, "all_results.csv")
 
 const METRICS = [
@@ -38,7 +40,7 @@ telecom_asset_coordinates = joinpath(ANALYSIS_DIR, "telecom_asset_coordinates.cs
 facility_coordinates = CSV.read(facility_coordinates, DataFrame)
 telecom_asset_coordinates = CSV.read(telecom_asset_coordinates, DataFrame)
 
-function load_results(; include_telco=false)
+function load_results(; power_dependency="telecom_only")
     combined_path = joinpath(ANALYSIS_DIR, "all_results.csv")
     isfile(combined_path) || error("Results CSV not found: $combined_path")
 
@@ -46,12 +48,18 @@ function load_results(; include_telco=false)
 
     # Validate required columns.
     required = [
-        :facility_id, :state, :facility_name, :scenario, :analysis_period_years, :hazards,
-        :fire_occurrence_probability, :flood_occurrence_probability, :normal_coverage_probability, :no_coverage_probability,
-        :fire_continuity_probability, :flood_continuity_probability, :fire_cutoff_probability, :flood_cutoff_probability,
-        :fire_facility_failure_probability, :flood_facility_failure_probability, :fire_asset_failure_probability, :flood_asset_failure_probability,
-        :fire_effective_asset_count, :flood_effective_asset_count, :fire_redundancy_risk, :flood_redundancy_risk,
-        :fire_joint_risk_probability, :flood_joint_risk_probability, :fire_redundancy_aware_risk_score, :flood_redundancy_aware_risk_score
+        :facility_id, :state, :facility_name, :scenario,
+        :power_dependency, :analysis_period_years, :hazards,
+        :fire_occurrence_probability, :flood_occurrence_probability,
+        :normal_coverage_probability, :no_coverage_probability,
+        :fire_continuity_probability, :flood_continuity_probability,
+        :fire_cutoff_probability, :flood_cutoff_probability,
+        :fire_facility_failure_probability, :flood_facility_failure_probability,
+        :fire_asset_failure_probability, :flood_asset_failure_probability,
+        :fire_effective_asset_count, :flood_effective_asset_count,
+        :fire_redundancy_risk, :flood_redundancy_risk,
+        :fire_joint_risk_probability, :flood_joint_risk_probability,
+        :fire_redundancy_aware_risk_score, :flood_redundancy_aware_risk_score
     ]
 
     missing_columns = setdiff(required, Symbol.(names(df)))
@@ -60,17 +68,28 @@ function load_results(; include_telco=false)
     # Normalise categorical columns.
     df.scenario = titlecase.(strip.(string.(df.scenario)))
     df.state = uppercase.(strip.(string.(df.state)))
+    df.power_dependency = lowercase.(strip.(string.(df.power_dependency)))
     df.hazards = [join(sort(strip.(split(string(h), ";"))), ";") for h in df.hazards]
+
+    # Filter to requested power dependency mode (pass `nothing` to keep both).
+    if power_dependency !== nothing
+        mode = lowercase(strip(string(power_dependency)))
+        df = filter(row -> row.power_dependency == mode, df)
+    end
 
     # Convert analysis periods to integers.
     df.analysis_period_years = [ismissing(x) ? throw(ArgumentError("Missing analysis period in results")) : x isa Integer ? Int(x) : something(tryparse(Int, strip(string(x))), throw(ArgumentError("Invalid analysis period: $x"))) for x in df.analysis_period_years]
 
     # Convert configured metrics and probability columns to Float64.
     probability_metrics = [
-        :fire_occurrence_probability, :flood_occurrence_probability, :normal_coverage_probability, :no_coverage_probability,
-        :fire_continuity_probability, :flood_continuity_probability, :fire_cutoff_probability, :flood_cutoff_probability,
-        :fire_facility_failure_probability, :flood_facility_failure_probability, :fire_asset_failure_probability, :flood_asset_failure_probability,
-        :fire_redundancy_risk, :flood_redundancy_risk, :fire_joint_risk_probability, :flood_joint_risk_probability,
+        :fire_occurrence_probability, :flood_occurrence_probability,
+        :normal_coverage_probability, :no_coverage_probability,
+        :fire_continuity_probability, :flood_continuity_probability,
+        :fire_cutoff_probability, :flood_cutoff_probability,
+        :fire_facility_failure_probability, :flood_facility_failure_probability,
+        :fire_asset_failure_probability, :flood_asset_failure_probability,
+        :fire_redundancy_risk, :flood_redundancy_risk,
+        :fire_joint_risk_probability, :flood_joint_risk_probability,
         :fire_redundancy_aware_risk_score, :flood_redundancy_aware_risk_score
     ]
 
@@ -111,57 +130,14 @@ function load_results(; include_telco=false)
         actual_hazards == expected_hazards || @warn "Result hazards differ from STATE_HAZARDS" state=row.state actual=actual_hazards expected=expected_hazards
     end
 
-    # Detect duplicate facility/scenario/period combinations.
-    key = [:facility_id, :scenario, :analysis_period_years]
+    # Detect duplicate facility/scenario/power_dependency/period combinations.
+    key = [:facility_id, :scenario, :power_dependency, :analysis_period_years]
     duplicate_count = nrow(df) - nrow(unique(df, key))
-    duplicate_count > 0 && @warn "Duplicate facility/scenario/period rows found" duplicate_count
+    duplicate_count > 0 && @warn "Duplicate facility/scenario/power_dependency/period rows found" duplicate_count
 
-    @info "Loaded facility results" path=combined_path rows=nrow(df) facilities=length(unique(df.facility_id)) periods=sort(unique(df.analysis_period_years))
+    @info "Loaded facility results" path=combined_path rows=nrow(df) facilities=length(unique(df.facility_id)) periods=sort(unique(df.analysis_period_years)) power_dependency=power_dependency
 
-    # Return facility results only unless telecommunications assets are requested.
-    include_telco || return df
-
-    telco_path = joinpath(OUTPUT_DIR, "multi_hazard_telco_asset_failures.csv")
-    isfile(telco_path) || error("Telecommunications asset results CSV not found: $telco_path")
-
-    telco = CSV.read(telco_path, DataFrame)
-
-    # Validate telecommunications asset columns.
-    telco_required = [:asset_id, :state, :hazard, :analysis_period_years, :annual_occurrence_probability, :conditional_failure_probability, :failure_probability]
-    missing_telco_columns = setdiff(telco_required, Symbol.(names(telco)))
-    isempty(missing_telco_columns) || error("Telecommunications asset CSV missing columns: $(join(missing_telco_columns, ", "))")
-
-    # Normalise categorical columns.
-    telco.state = uppercase.(strip.(string.(telco.state)))
-    telco.hazard = lowercase.(strip.(string.(telco.hazard)))
-
-    # Convert analysis periods to integers.
-    telco.analysis_period_years = [ismissing(x) ? throw(ArgumentError("Missing asset analysis period")) : x isa Integer ? Int(x) : something(tryparse(Int, strip(string(x))), throw(ArgumentError("Invalid asset analysis period: $x"))) for x in telco.analysis_period_years]
-
-    # Convert probability columns to Float64.
-    telco_probability_columns = [:annual_occurrence_probability, :conditional_failure_probability, :failure_probability]
-
-    for column in telco_probability_columns
-        telco[!, column] = [ismissing(x) ? NaN : x isa Real ? Float64(x) : something(tryparse(Float64, strip(string(x))), NaN) for x in telco[!, column]]
-        all(x -> isfinite(x) && 0 <= x <= 1, telco[!, column]) || throw(ArgumentError("Invalid probabilities in telecommunications asset column: $column"))
-    end
-
-    # Validate asset states and hazards.
-    invalid_telco_states = setdiff(unique(telco.state), collect(keys(STATE_HAZARDS)))
-    isempty(invalid_telco_states) || error("Telecommunications assets contain unconfigured states: $(join(invalid_telco_states, ", "))")
-
-    for row in eachrow(telco)
-        row.hazard in STATE_HAZARDS[row.state] || throw(ArgumentError("Hazard $(row.hazard) is not configured for state $(row.state)"))
-    end
-
-    # Detect duplicate asset/hazard/period combinations.
-    telco_key = [:asset_id, :hazard, :analysis_period_years]
-    telco_duplicates = nrow(telco) - nrow(unique(telco, telco_key))
-    telco_duplicates > 0 && @warn "Duplicate telecommunications asset/hazard/period rows found" duplicate_count=telco_duplicates
-
-    @info "Loaded telecommunications asset results" path=telco_path rows=nrow(telco) assets=length(unique(telco.asset_id)) periods=sort(unique(telco.analysis_period_years))
-
-    return (facilities=df, telco_assets=telco)
+    return df
 end
 
 """
@@ -276,11 +252,6 @@ function save_accessibility_latex_table(results::AbstractDataFrame)
     return nothing
 end
 
-"""
-    prepare_results(df::AbstractDataFrame; required::Vector{Symbol}=Symbol[], period::Union{Nothing,Int}=nothing, prob_cols::Vector{Symbol}=Symbol[], unique_cols::Vector{Symbol}=Symbol[], min_candidates::Bool=false)
-
-Prepares a DataFrame of results for plotting or analysis by validating required columns, filtering by analysis period, converting probability columns to Float64, and optionally filtering for unique rows and minimum candidate assets.
-"""
 function prepare_results(df::AbstractDataFrame; required::Vector{Symbol}=Symbol[], period::Union{Nothing,Int}=nothing, prob_cols::Vector{Symbol}=Symbol[], unique_cols::Vector{Symbol}=Symbol[], min_candidates::Bool=false)
     all_req = unique(vcat([:state, :scenario, :analysis_period_years], required))
     missing_cols = setdiff(all_req, propertynames(df))
@@ -318,7 +289,7 @@ function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
     scenarios = titlecase.(string.(SCENARIO_ORDER))
     scenario_labels = [replace(uppercasefirst(lowercase(string(s))), r"^([45])g" => x -> uppercase(x)) for s in SCENARIO_ORDER]
     active_states = [st for st in STATES if st in d.state]
-    state_colours = [:steelblue, :darkorange, :seagreen, :firebrick]
+    state_colours = ["#9F7DCC", "#DD81B9", "#7AB5A6", "#FFC107"]
     state_color_map = Dict(st => state_colours[mod1(j, length(state_colours))] for (j, st) in enumerate(active_states))
     state_labels = ["$(st) (n=$(length(unique(d[d.state .== st, :facility_id]))))" for st in active_states]
     tier_thresholds = [0.45, 0.75, 0.90]
@@ -350,9 +321,9 @@ function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
 
     p4g = geographic_line_panel(filter(s -> occursin("4G", s), scenarios), "4G")
     p5g = geographic_line_panel(filter(s -> occursin("5G", s), scenarios), "5G")
-    p_geographic = plot(p4g, p5g; layout=grid(1, 2), size=(1750, 620), left_margin=9Plots.mm, bottom_margin=8Plots.mm, right_margin=0Plots.mm, top_margin=3Plots.mm)
+    p_geographic = plot(p4g, p5g; layout=grid(1, 2), size=(1850, 620), left_margin=9Plots.mm, bottom_margin=8Plots.mm, right_margin=0Plots.mm, top_margin=3Plots.mm)
     xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, xlims=(0, 1), ylims=(0, 1), bottom_margin=2Plots.mm, top_margin=2Plots.mm, annotations=[(0.5, 0.2, text("Deployment scenario", font(19, "Computer Modern"), :center))])
-    p_geographic = plot(p_geographic, xlabel_panel; layout=grid(2, 1, heights=[0.93, 0.07]), size=(1750, 620))
+    p_geographic = plot(p_geographic, xlabel_panel; layout=grid(2, 1, heights=[0.93, 0.07]), size=(1850, 620))
     savefig(p_geographic, joinpath(PLOT_PAPER_DIR, "baseline_geographic_comparison.png"))
 
     # Figure 2: Grouped bar chart of state mean coverage probability with background pooled IQR band and pooled mean line.
@@ -360,7 +331,7 @@ function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
     bar_ann = [(i + bar_offsets[j], state_means[i, j] + 0.015, text("$(round(state_means[i, j]; digits=2))", font(14, "Computer Modern", :black), :center, :bottom)) for i in eachindex(scenarios), j in eachindex(active_states) if isfinite(state_means[i, j])]
     bar_colours = reshape([state_color_map[st] for st in active_states], 1, length(active_states))
 
-    p_geographic_bar = plot(1:length(scenarios), [pooled_stats[sc].q75 for sc in scenarios]; fillrange=[pooled_stats[sc].q25 for sc in scenarios], fillalpha=0.14, fillcolor=:grey60, linealpha=0, label="Pooled IQR", xticks=(1:length(scenarios), scenario_labels), xrotation=10, ylabel="Mean facility coverage probability", xlabel="Deployment scenario", xlims=(0.45, length(scenarios) + 0.55), ylims=(0, 1.08), yticks=0:0.2:1.0, legend=:outertop, legend_columns=-1, legendfontsize=12, grid=:y, size=(1850, 740), left_margin=10Plots.mm, bottom_margin=18Plots.mm, right_margin=4Plots.mm, top_margin=2Plots.mm)
+    p_geographic_bar = plot(1:length(scenarios), [pooled_stats[sc].q75 for sc in scenarios]; fillrange=[pooled_stats[sc].q25 for sc in scenarios], fillalpha=0.14, fillcolor=:grey60, linealpha=0, label="Pooled IQR", xticks=(1:length(scenarios), scenario_labels), xrotation=10, ylabel="Mean facility coverage probability", xlabel="Deployment scenario", xlims=(0.45, length(scenarios) + 0.55), ylims=(0, 1.08), yticks=0:0.2:1.0, legend=:outertop, legend_columns=-1, legendfontsize=12, grid=:y, size=(1850, 550), left_margin=10Plots.mm, bottom_margin=20Plots.mm, right_margin=4Plots.mm, top_margin=2Plots.mm)
     hline!(p_geographic_bar, tier_thresholds; color=:grey75, linestyle=:dot, linewidth=1.0, label="")
     groupedbar!(p_geographic_bar, 1:length(scenarios), state_means; bar_position=:dodge, label="", color=bar_colours, annotations=bar_ann)
     scatter!(p_geographic_bar, fill(NaN, 1, length(active_states)), fill(NaN, 1, length(active_states)); marker=:square, markersize=9, markerstrokecolor=:black, color=bar_colours, label=reshape(state_labels, 1, length(active_states)))
@@ -371,6 +342,7 @@ function save_baseline_coverage_figures(df::AbstractDataFrame=load_results())
 
     return (geographic=p_geographic, geographic_bar=p_geographic_bar)
 end
+
 
 """
     save_hazard_failure_figures(results=load_results(include_telco=true))
@@ -402,12 +374,52 @@ function save_hazard_failure_figures(results=load_results(include_telco=true))
         return observations
     end
 
-    """
-        plot_hazard_distributions(observations, filename_prefix, xlabel)
-    Plots the distributions of hazard failure probabilities for each hazard, given a DataFrame of observations containing the columns: :asset_id, :state, :analysis_period_years, :hazard, and :probability. The resulting figures are saved to the PLOT_PAPER_DIR with filenames prefixed by `filename_prefix`. The x-axis label is set to `xlabel`.
-    """
-    function plot_hazard_distributions(observations, filename_prefix, xlabel)
+    function plot_hazard_distributions(observations, filename_prefix, xlabel; combined=false)
         figures = Dict{String,Plots.Plot}()
+
+        if combined
+            series_list = [
+                ("NSW", "fire", "NSW Fire", :dodgerblue, :solid),
+                ("VIC", "fire", "VIC Fire", :orangered, :solid),
+                ("SA", "fire", "SA Fire", :seagreen, :solid),
+                ("TAS", "fire", "TAS Fire", :mediumpurple, :solid),
+                ("TAS", "flood", "TAS Flood", :black, :dash),
+            ]
+            panels = Plots.Plot[]
+            for period in periods
+                period_data = filter(row -> row.analysis_period_years == period, observations)
+                p = plot(; title="$period year$(period == 1 ? "" : "s")", xlabel="", ylabel=period == first(periods) ? "Cumulative proportion" : "", xlims=(0, 1), ylims=(0, 1), legend=:bottomright, grid=true)
+
+                if isempty(period_data)
+                    annotate!(p, 0.5, 0.5, text("No data available", 10))
+                else
+                    for (state, hazard, lbl_prefix, col, ls) in series_list
+                        state_data = filter(row -> row.state == state && row.hazard == hazard, period_data)
+                        isempty(state_data) && continue
+                        all_values = filter(isfinite, state_data.probability)
+                        isempty(all_values) && continue
+                        zero_fraction = 100 * mean(all_values .== 0.0)
+                        values = sort(filter(x -> x > 0, all_values))
+
+                        if isempty(values)
+                            plot!(p, Float64[], Float64[]; label="$lbl_prefix ($(round(zero_fraction, digits=1))% zero)", color=col, linestyle=ls, linewidth=2)
+                            continue
+                        end
+
+                        ecdf_y = collect(1:length(values)) ./ length(values)
+                        plot!(p, values, ecdf_y; seriestype=:steppost, linewidth=2, label="$lbl_prefix ($(round(zero_fraction, digits=1))% zero)", color=col, linestyle=ls)
+                    end
+                end
+                push!(panels, p)
+            end
+
+            p3 = plot(panels...; layout=grid(1, 3), size=(2000, 600), left_margin=12Plots.mm, right_margin=3Plots.mm, bottom_margin=4Plots.mm, top_margin=10Plots.mm, plot_title="")
+            xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, bottom_margin=0Plots.mm, top_margin=0Plots.mm, annotations=[(0.5, 0.5, text(xlabel, font(22, "Computer Modern"), :center))])
+            figure = plot(p3, xlabel_panel; layout=grid(2, 1, heights=[0.95, 0.05]), size=(2000, 600))
+            savefig(figure, joinpath(PLOT_PAPER_DIR, "$(filename_prefix)_combined_failure_probability_ecdfs.png"))
+            figures["combined"] = figure
+            return figures
+        end
 
         for hazard in HAZARDS
             panels = Plots.Plot[]
@@ -441,7 +453,7 @@ function save_hazard_failure_figures(results=load_results(include_telco=true))
             end
 
             p3 = plot(panels...; layout=grid(1, 3), size=(2000, 600), left_margin=12Plots.mm, right_margin=3Plots.mm, bottom_margin=4Plots.mm, top_margin=10Plots.mm, plot_title="")
-            xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, bottom_margin=0Plots.mm, top_margin=0Plots.mm, annotations=[(0.5, 0.5, text(xlabel, 22, :center))])
+            xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, bottom_margin=0Plots.mm, top_margin=0Plots.mm, annotations=[(0.5, 0.5, text(xlabel, font(22, "Computer Modern"), :center))])
             figure = plot(p3, xlabel_panel; layout=grid(2, 1, heights=[0.95, 0.05]), size=(2000, 600))
             savefig(figure, joinpath(PLOT_PAPER_DIR, "$(filename_prefix)_$(hazard)_failure_probability_ecdfs.png"))
             figures[hazard] = figure
@@ -457,7 +469,7 @@ function save_hazard_failure_figures(results=load_results(include_telco=true))
 
     facility_observations = create_observations(facility_df, Dict("fire" => :fire_asset_failure_probability, "flood" => :flood_asset_failure_probability), :facility_id)
     isempty(facility_observations) && @warn "No facility-level hazard failure probabilities available for plotting."
-    !isempty(facility_observations) && merge!(distributions, plot_hazard_distributions(facility_observations, "facility", "Mean facility failure probability (non-zero observations)"))
+    !isempty(facility_observations) && merge!(distributions, plot_hazard_distributions(facility_observations, "facility", "Facility failure probability (non-zero observations)"))
 
     # Individual telecommunications asset failure probabilities.
     if !isnothing(telco_df)
@@ -465,9 +477,16 @@ function save_hazard_failure_figures(results=load_results(include_telco=true))
         missing_telco_cols = setdiff(telco_required, Symbol.(names(telco_df)))
         isempty(missing_telco_cols) || error("Telecommunications asset results missing columns: $(join(missing_telco_cols, ", "))")
 
-        telco_observations = create_observations(telco_df, Dict(hazard => :failure_probability for hazard in HAZARDS), :asset_id)
+        telco_observations = DataFrame(
+            asset_id=telco_df.asset_id,
+            state=uppercase.(strip.(string.(telco_df.state))),
+            analysis_period_years=Int.(telco_df.analysis_period_years),
+            hazard=lowercase.(strip.(string.(telco_df.hazard))),
+            probability=[ismissing(v) ? NaN : Float64(v) for v in telco_df.failure_probability],
+        )
+        filter!(r -> isfinite(r.probability) && 0 <= r.probability <= 1, telco_observations)
         isempty(telco_observations) && @warn "No individual telecommunications asset failure probabilities available for plotting."
-        !isempty(telco_observations) && merge!(telco_distributions, plot_hazard_distributions(telco_observations, "telco_asset", "Individual asset failure probability (non-zero observations)"))
+        !isempty(telco_observations) && merge!(telco_distributions, plot_hazard_distributions(telco_observations, "telco_asset", "Individual asset failure probability (non-zero observations)"; combined=true))
     else
         telco_observations = DataFrame()
         @warn "No telecommunications asset DataFrame supplied; only facility-level figures were generated."
@@ -483,19 +502,24 @@ end
 Saves figures comparing the continuity and cutoff probabilities of evacuation facilities by hazard and analysis period.
 Used within the paper to present the results of the continuity and cutoff probability analysis.
 """
-function save_continuity_cutoff_figures(df::AbstractDataFrame)
-    d = prepare_results(df; required=[:facility_id, :normal_coverage_probability, :fire_continuity_probability, :flood_continuity_probability], prob_cols=[:normal_coverage_probability], unique_cols=[:facility_id, :state, :scenario, :analysis_period_years])
-    isempty(d) && (@warn "No valid continuity and cutoff probabilities available."; return nothing)
+function save_continuity_cutoff_figures(df::AbstractDataFrame; power_dependency::Union{Nothing,AbstractString}=nothing)
+    modes = if !isnothing(power_dependency)
+        [lowercase(strip(string(power_dependency)))]
+    elseif :power_dependency in propertynames(df)
+        sort(unique(lowercase.(strip.(string.(df.power_dependency)))))
+    else
+        ["telecom_only"]
+    end
 
     hazards = ("fire", "flood")
     hazard_labels = Dict("fire" => "Fire", "flood" => "Flood")
     hazard_colours = Dict("fire" => :dodgerblue, "flood" => :orangered)
     outcome_colours = ["#66BB6A", "#FFC107", "#EF5350"]
 
-    function build_stacked_outcome_panel(scenarios, counts, outcome_order; title="", xlabel="", ylabel="", show_yticks=true, show_legend=false, size=(1750, 500), left_margin=10Plots.mm, right_margin=4Plots.mm, top_margin=0Plots.mm, bottom_margin=12Plots.mm)
+    function build_stacked_outcome_panel(scenarios, counts, outcome_order; title="", xlabel="", ylabel="", show_yticks=true, show_legend=false, show_callout_counts=false, xlims=(-9.5, 109.5), callout_box_w=5.4, callout_fontsize=13, size=(1750, 500), left_margin=10Plots.mm, right_margin=4Plots.mm, top_margin=0Plots.mm, bottom_margin=12Plots.mm)
         pcts = 100.0 .* counts ./ max.(1, vec(sum(counts; dims=2)))
         ytick_labels = show_yticks ? [replace(uppercasefirst(lowercase(s)), r"^([45])g" => x -> uppercase(x)) for s in scenarios] : fill("", length(scenarios))
-        p = plot(; title=title, xlabel=xlabel, ylabel=ylabel, yticks=(1:length(scenarios), ytick_labels), xticks=0:10:100, ylims=(0.45, length(scenarios) + 0.55), xlims=(-9.5, 109.5), legend=show_legend ? :outertop : false, legend_columns=3, legendfontsize=13, grid=:x, size=size, left_margin=left_margin, bottom_margin=bottom_margin, right_margin=right_margin, top_margin=top_margin)
+        p = plot(; title=title, xlabel=xlabel, ylabel=ylabel, yticks=(1:length(scenarios), ytick_labels), xticks=0:10:100, ylims=(0.45, length(scenarios) + 0.55), xlims=xlims, legend=show_legend ? :outertop : false, legend_columns=3, legendfontsize=13, grid=:x, size=size, left_margin=left_margin, bottom_margin=bottom_margin, right_margin=right_margin, top_margin=top_margin)
         ann = Tuple{Float64,Float64,Plots.PlotText}[]
 
         for (j, outcome) in enumerate(outcome_order)
@@ -512,11 +536,11 @@ function save_continuity_cutoff_figures(df::AbstractDataFrame)
                 mid_x = left[i] + seg_width / 2
                 if seg_width >= 16.0
                     push!(ann, (mid_x, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%\\ ($(counts[i, j]))}"), font(13, :black), :center)))
-                elseif seg_width >= 4.5
-                    push!(ann, (mid_x, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%}"), font(13, :black), :center)))
+                elseif seg_width >= 8.0
+                    push!(ann, (mid_x, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%\\ ($(counts[i, j]))}"), font(13, :black), :center)))
                 else
                     go_left = mid_x < 50.0
-                    box_w, box_h, head_w, head_h = 5.4, 0.24, 0.85, 0.085
+                    box_w, box_h, head_w, head_h = callout_box_w, 0.24, 0.85, 0.085
                     box_r = go_left ? -2.2 : 102.2 + box_w
                     box_l = box_r - box_w
                     tip_x = go_left ? box_r : box_l
@@ -524,7 +548,8 @@ function save_continuity_cutoff_figures(df::AbstractDataFrame)
                     plot!(p, [mid_x, base_x], [Float64(i), Float64(i)]; color=:black, linewidth=1.0, label="")
                     plot!(p, [tip_x, base_x, base_x], [Float64(i), i - head_h, i + head_h]; seriestype=:shape, fillcolor=:black, linecolor=:black, linewidth=0.5, label="")
                     plot!(p, [box_l, box_r, box_r, box_l], [i - box_h, i - box_h, i + box_h, i + box_h]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label="")
-                    push!(ann, ((box_l + box_r) / 2, Float64(i), text(latexstring("\\mathbf{$(round(seg_width; digits=1))\\%}"), font(13, :black), :center)))
+                    callout_lbl = show_callout_counts ? latexstring("\\mathbf{$(round(seg_width; digits=1))\\%\\ ($(counts[i, j]))}") : latexstring("\\mathbf{$(round(seg_width; digits=1))\\%}")
+                    push!(ann, ((box_l + box_r) / 2, Float64(i), text(callout_lbl, font(callout_fontsize, :black), :center)))
                 end
             end
         end
@@ -533,54 +558,72 @@ function save_continuity_cutoff_figures(df::AbstractDataFrame)
         return p
     end
 
-    # Figure 1: Baseline coverage versus continuity, separated by hazard and analysis period.
-    for N in sort(unique(d.analysis_period_years))
-        period_data = filter(:analysis_period_years => ==(N), d)
-        p1 = plot(; xlabel="Baseline coverage", ylabel="Continuity probability", xlims=(0, 1), ylims=(0, 1), legend=:topleft, size=(750, 750), aspect_ratio=:equal, left_margin=0Plots.mm, right_margin=3Plots.mm, top_margin=0Plots.mm, bottom_margin=0Plots.mm, framestyle=:box, dpi=300)
-        plot!(p1, [0, 1], [0, 1]; color=:black, linestyle=:dash, linewidth=1.5, label="No reduction from baseline")
-        for hazard in hazards
-            col = Symbol("$(hazard)_continuity_probability")
-            rows = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_data)
-            !isempty(rows) && scatter!(p1, rows.normal_coverage_probability, rows[!, col]; label=hazard_labels[hazard], color=hazard_colours[hazard], markersize=3, alpha=0.45, markerstrokewidth=0)
-        end
-        savefig(p1, joinpath(PLOT_PAPER_DIR, "continuity_vs_baseline_coverage_$(N)_years.png"))
-    end
-
-    period_1yr = filter(:analysis_period_years => ==(1), d)
-    isempty(period_1yr) && (@warn "No results available for the 1-year analysis period."; return nothing)
-    shared_scenarios = [s for s in reverse(SCENARIO_ORDER) if s in period_1yr.scenario]
-
-    function outcome_counts(sub, order, classify_fn)
-        u = unique(sub, [:facility_id, :state, :scenario])
-        labels = [classify_fn(r) for r in eachrow(u)]
-        return [count((u.scenario .== s) .& (labels .== o)) for s in shared_scenarios, o in order]
-    end
-
-    # Figure 2: Facility continuity outcomes by deployment scenario across all states (1 year).
-    continuity_order = ["Full continuity", "Partial continuity", "Complete cutoff"]
-    hazard_panels = Plots.Plot[]
-    for (idx, hazard) in enumerate(hazards)
-        col = Symbol("$(hazard)_continuity_probability")
-        hdata = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_1yr)
-        if isempty(hdata)
-            push!(hazard_panels, plot(; title=uppercasefirst(hazard), framestyle=:none, grid=false, annotations=[(0.5, 0.5, text("No data available", 12))]))
+    for mode in modes
+        sub_df = :power_dependency in propertynames(df) ?
+                 filter(r -> lowercase(strip(string(r.power_dependency))) == mode, df) :
+                 df
+        d = prepare_results(sub_df; required=[:facility_id, :normal_coverage_probability, :fire_continuity_probability, :flood_continuity_probability], prob_cols=[:normal_coverage_probability], unique_cols=[:facility_id, :state, :scenario, :analysis_period_years])
+        if isempty(d)
+            @warn "No valid continuity and cutoff probabilities available." power_dependency=mode
             continue
         end
-        counts = outcome_counts(hdata, continuity_order, r -> r[col] <= 1e-10 && r.normal_coverage_probability > 1e-10 ? "Complete cutoff" : r[col] < r.normal_coverage_probability - 1e-10 ? "Partial continuity" : "Full continuity")
-        push!(hazard_panels, build_stacked_outcome_panel(shared_scenarios, counts, continuity_order; title=uppercasefirst(hazard), ylabel=idx == 1 ? "Deployment scenario (n = $(sum(counts[1, :])))" : "", show_yticks=idx == 1, left_margin=idx == 1 ? 8Plots.mm : 0Plots.mm, right_margin=2Plots.mm, top_margin=2Plots.mm, bottom_margin=2Plots.mm))
+
+        suffix = mode == "telecom_only" ? "" : "_$(mode)"
+
+        # Figure 1: Baseline coverage versus continuity, separated by hazard and analysis period.
+        for N in sort(unique(d.analysis_period_years))
+            period_data = filter(:analysis_period_years => ==(N), d)
+            p1 = plot(; xlabel="Baseline coverage", ylabel="Continuity probability", xlims=(0, 1), ylims=(0, 1), legend=:topleft, size=(750, 750), aspect_ratio=:equal, left_margin=0Plots.mm, right_margin=3Plots.mm, top_margin=0Plots.mm, bottom_margin=0Plots.mm, framestyle=:box, dpi=300)
+            plot!(p1, [0, 1], [0, 1]; color=:black, linestyle=:dash, linewidth=1.5, label="No reduction from baseline")
+            for hazard in hazards
+                col = Symbol("$(hazard)_continuity_probability")
+                rows = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_data)
+                !isempty(rows) && scatter!(p1, rows.normal_coverage_probability, rows[!, col]; label=hazard_labels[hazard], color=hazard_colours[hazard], markersize=3, alpha=0.45, markerstrokewidth=0)
+            end
+            savefig(p1, joinpath(PLOT_PAPER_DIR, "continuity_vs_baseline_coverage_$(N)_years$(suffix).png"))
+        end
+
+        period_1yr = filter(:analysis_period_years => ==(1), d)
+        if isempty(period_1yr)
+            @warn "No results available for the 1-year analysis period." power_dependency=mode
+            continue
+        end
+        shared_scenarios = [s for s in reverse(SCENARIO_ORDER) if s in period_1yr.scenario]
+
+        function outcome_counts(sub, order, classify_fn)
+            u = unique(sub, [:facility_id, :state, :scenario])
+            labels = [classify_fn(r) for r in eachrow(u)]
+            return [count((u.scenario .== s) .& (labels .== o)) for s in shared_scenarios, o in order]
+        end
+
+        # Figure 2: Facility continuity outcomes by deployment scenario across all states (1 year).
+        continuity_order = ["Full continuity", "Partial continuity", "Complete cutoff"]
+        hazard_panels = Plots.Plot[]
+        for (idx, hazard) in enumerate(hazards)
+            col = Symbol("$(hazard)_continuity_probability")
+            hdata = filter(r -> !ismissing(r[col]) && isfinite(r[col]) && 0 <= r[col] <= 1, period_1yr)
+            if isempty(hdata)
+                push!(hazard_panels, plot(; title=uppercasefirst(hazard), framestyle=:none, grid=false, annotations=[(0.5, 0.5, text("No data available", 12))]))
+                continue
+            end
+            counts = outcome_counts(hdata, continuity_order, r -> r[col] <= 1e-10 && r.normal_coverage_probability > 1e-10 ? "Complete cutoff" : r[col] < r.normal_coverage_probability - 1e-10 ? "Partial continuity" : "Full continuity")
+            push!(hazard_panels, build_stacked_outcome_panel(shared_scenarios, counts, continuity_order; title=uppercasefirst(hazard), ylabel=idx == 1 ? "Deployment scenario (n = $(sum(counts[1, :])))" : "", show_yticks=idx == 1, show_callout_counts=true, xlims=(-16.5, 116.5), callout_box_w=12.5, callout_fontsize=11, left_margin=idx == 1 ? 8Plots.mm : 0Plots.mm, right_margin=2Plots.mm, top_margin=2Plots.mm, bottom_margin=2Plots.mm))
+        end
+
+        legend_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, xlims=(0, 1), ylims=(0, 1), legend=:top, legend_columns=3, legendfontsize=13, margin=0Plots.mm)
+        foreach(j -> plot!(legend_panel, [NaN], [NaN]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label=continuity_order[j]), eachindex(continuity_order))
+        xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, margin=0Plots.mm, annotations=[(0.5, 0.5, text("Percentage of facilities across all states (%)", font(17, "Computer Modern"), :center))])
+        p_continuity = plot(legend_panel, plot(hazard_panels...; layout=grid(1, 2), margin=0Plots.mm), xlabel_panel; layout=grid(3, 1; heights=[0.11, 0.82, 0.07]), size=(2550, 560), margin=0Plots.mm)
+        savefig(p_continuity, joinpath(PLOT_PAPER_DIR, "fire_flood_continuity_outcomes_all_states_1_year$(suffix).png"))
+
+        # Figure 3: Baseline coverage outcomes across all states by deployment scenario (1 year).
+        coverage_order = ["Full coverage", "Partial coverage", "No coverage"]
+        cov_counts = outcome_counts(period_1yr, coverage_order, r -> r.normal_coverage_probability >= 1.0 - 1e-10 ? "Full coverage" : r.normal_coverage_probability <= 1e-10 ? "No coverage" : "Partial coverage")
+        p_baseline = build_stacked_outcome_panel(shared_scenarios, cov_counts, coverage_order; xlabel="Percentage of facilities across all states (%)", ylabel="Deployment scenario (n = $(sum(cov_counts[1, :])))", show_yticks=true, show_legend=true, show_callout_counts=true, xlims=(-11.5, 111.5), callout_box_w=9.5, callout_fontsize=11)
+        savefig(p_baseline, joinpath(PLOT_PAPER_DIR, "baseline_coverage_outcomes_all_states_1_year$(suffix).png"))
+
+        @info "Saved continuity and cutoff figures" power_dependency=mode PLOT_PAPER_DIR
     end
-
-    legend_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, xlims=(0, 1), ylims=(0, 1), legend=:top, legend_columns=3, legendfontsize=13, margin=0Plots.mm)
-    foreach(j -> plot!(legend_panel, [NaN], [NaN]; seriestype=:shape, fillcolor=outcome_colours[j], linecolor=:black, linewidth=1, label=continuity_order[j]), eachindex(continuity_order))
-    xlabel_panel = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, margin=0Plots.mm, annotations=[(0.5, 0.5, text("Percentage of facilities across all states (%)", font(17, "Computer Modern"), :center))])
-    p_continuity = plot(legend_panel, plot(hazard_panels...; layout=grid(1, 2), margin=0Plots.mm), xlabel_panel; layout=grid(3, 1; heights=[0.11, 0.82, 0.07]), size=(2200, 560), margin=0Plots.mm)
-    savefig(p_continuity, joinpath(PLOT_PAPER_DIR, "fire_flood_continuity_outcomes_all_states_1_year.png"))
-
-    # Figure 3: Baseline coverage outcomes across all states by deployment scenario (1 year).
-    coverage_order = ["Full coverage", "Partial coverage", "No coverage"]
-    cov_counts = outcome_counts(period_1yr, coverage_order, r -> r.normal_coverage_probability >= 1.0 - 1e-10 ? "Full coverage" : r.normal_coverage_probability <= 1e-10 ? "No coverage" : "Partial coverage")
-    p_baseline = build_stacked_outcome_panel(shared_scenarios, cov_counts, coverage_order; xlabel="Percentage of facilities across all states (%)", ylabel="Deployment scenario (n = $(sum(cov_counts[1, :])))", show_yticks=true, show_legend=true)
-    savefig(p_baseline, joinpath(PLOT_PAPER_DIR, "baseline_coverage_outcomes_all_states_1_year.png"))
 end
 
 """
@@ -588,99 +631,122 @@ end
 Saves plots comparing the joint risk probabilities, redundancy-aware risk scores, and no-coverage probabilities by state and hazard for the 1-year analysis period.
 Used within the paper to present the results of the state-level risk comparison analysis.
 """
-function save_state_risk_comparison_plots(df::AbstractDataFrame)
+function save_state_risk_comparison_plots(df::AbstractDataFrame; power_dependency::Union{Nothing,AbstractString}=nothing)
     required = [:state, :scenario, :analysis_period_years, :fire_joint_risk_probability, :fire_redundancy_aware_risk_score, :flood_joint_risk_probability, :flood_redundancy_aware_risk_score, :no_coverage_probability]
     missing_cols = setdiff(required, propertynames(df))
     isempty(missing_cols) || error("Missing required columns: $(join(string.(missing_cols), ", "))")
 
-    d = DataFrame(df)
-    d.state = uppercase.(strip.(string.(d.state)))
-    d.scenario = titlecase.(strip.(string.(d.scenario)))
-    d.analysis_period_years = Int.(d.analysis_period_years)
-    filter!(r -> r.analysis_period_years == 1, d)
+    state_names = Dict(v => titlecase(k) for (k, v) in STATE_CODES)
+    valid_prob(v) = !ismissing(v) && isfinite(v) && 0 <= v <= 1
 
-    if isempty(d)
-        @warn "No results available for the 1-year analysis period."
-        return nothing
+    modes = if !isnothing(power_dependency)
+        [lowercase(strip(string(power_dependency)))]
+    elseif :power_dependency in propertynames(df)
+        sort(unique(lowercase.(strip.(string.(df.power_dependency)))))
+    else
+        ["telecom_only"]
     end
 
-    combinations = [(state, hazard) for (state, hazards) in STATE_HAZARDS for hazard in hazards]
-    panels = Plots.Plot[]
+    for mode in modes
+        sub_df = :power_dependency in propertynames(df) ?
+                 filter(r -> lowercase(strip(string(r.power_dependency))) == mode, df) :
+                 df
 
-    for (panel_idx, (state, hazard)) in enumerate(combinations)
-        joint_col = Symbol("$(hazard)_joint_risk_probability")
-        redundancy_col = Symbol("$(hazard)_redundancy_aware_risk_score")
-        no_cover_col = :no_coverage_probability
+        d = DataFrame(sub_df)
+        d.state = uppercase.(strip.(string.(d.state)))
+        d.scenario = titlecase.(strip.(string.(d.scenario)))
+        d.analysis_period_years = Int.(d.analysis_period_years)
+        filter!(r -> r.analysis_period_years == 1, d)
 
-        sub = filter(r -> r.state == state && !ismissing(r[joint_col]) && !ismissing(r[redundancy_col]) && !ismissing(r[no_cover_col]) && isfinite(r[joint_col]) && isfinite(r[redundancy_col]) && isfinite(r[no_cover_col]) && 0 <= r[joint_col] <= 1 && 0 <= r[redundancy_col] <= 1 && 0 <= r[no_cover_col] <= 1, d)
-
-        p = plot(; title="$(state)-$(uppercase(hazard))", xlabel="", ylabel="", xlims=(0, 1.08), xticks=0.0:0.1:1.0, legend=false, left_margin=0Plots.mm, right_margin=0Plots.mm, margin=0Plots.mm, grid=:x)
-
-        if !isempty(sub)
-            summary = combine(groupby(sub, :scenario), joint_col => mean => :joint, redundancy_col => mean => :redundancy_aware, no_cover_col => mean => :no_cover)
-
-            scenarios = reverse(filter(s -> s in summary.scenario, SCENARIO_ORDER))
-            joint_values = [summary[summary.scenario .== s, :joint][1] for s in scenarios]
-            redundancy_values = [summary[summary.scenario .== s, :redundancy_aware][1] for s in scenarios]
-            no_cover_values = [summary[summary.scenario .== s, :no_cover][1] for s in scenarios]
-
-            y = collect(eachindex(scenarios))
-            show_scenario_labels = panel_idx in (1, 4)
-            scenario_ticks = show_scenario_labels ? scenarios : fill("", length(scenarios))
-
-            groupedbar!(p, y, hcat(joint_values, redundancy_values, no_cover_values); bar_position=:dodge, orientation=:horizontal, ylims=(0.5, length(scenarios) + 0.5), yticks=(y, scenario_ticks), label=["Joint risk probability" "Redundancy-aware risk score" "No-cover probability"], color=["#DD82B9" "#A07ECC" "#79B8A9"])
-
-            for (i, (v1, v2, v3)) in enumerate(zip(joint_values, redundancy_values, no_cover_values))
-                isfinite(v1) && annotate!(p, min(v1 + 0.01, 1.04), y[i] - 0.27, text(round(v1, digits=2), 12, :left))
-                isfinite(v2) && annotate!(p, min(v2 + 0.01, 1.04), y[i], text(round(v2, digits=2), 12, :left))
-                isfinite(v3) && annotate!(p, min(v3 + 0.01, 1.04), y[i] + 0.27, text(round(v3, digits=2), 12, :left))
-            end
-        else
-            plot!(p; ylims=(0, 1), yticks=false)
-            annotate!(p, 0.5, 0.5, text("No data", 12))
+        if isempty(d)
+            @warn "No results available for the 1-year analysis period." power_dependency=mode
+            continue
         end
 
-        push!(panels, p)
+        suffix = mode == "telecom_only" ? "" : "_$(mode)"
+
+        combinations = [(state, hazard) for (state, hazards) in STATE_HAZARDS for hazard in hazards]
+        panels = Plots.Plot[]
+
+        for (panel_idx, (state, hazard)) in enumerate(combinations)
+            joint_col = Symbol("$(hazard)_joint_risk_probability")
+            redundancy_col = Symbol("$(hazard)_redundancy_aware_risk_score")
+            no_cover_col = :no_coverage_probability
+
+            sub = filter(r -> r.state == state, d)
+
+            state_label = get(state_names, state, state)
+            hazard_label = titlecase(hazard)
+            p = plot(; title="$(state_label) $(hazard_label)", titlelocation=:center, xlabel="", ylabel="", xlims=(0, 1.08), xticks=0.0:0.1:1.0, legend=false, left_margin=0Plots.mm, right_margin=0Plots.mm, top_margin=4Plots.mm, margin=0Plots.mm, grid=:x)
+
+            if !isempty(sub)
+                # Compute each metric's mean independently so missing redundancy doesn't drop no-coverage facilities
+                safe_mean(vals) = (v=filter(valid_prob, vals); isempty(v) ? NaN : mean(v))
+                summary = combine(groupby(sub, :scenario), joint_col => safe_mean => :joint, redundancy_col => safe_mean => :redundancy_aware, no_cover_col => safe_mean => :no_cover)
+
+                scenarios = reverse(filter(s -> s in summary.scenario, SCENARIO_ORDER))
+                joint_values = [summary[summary.scenario .== s, :joint][1] for s in scenarios]
+                redundancy_values = [summary[summary.scenario .== s, :redundancy_aware][1] for s in scenarios]
+                no_cover_values = [summary[summary.scenario .== s, :no_cover][1] for s in scenarios]
+
+                y = collect(eachindex(scenarios))
+                show_scenario_labels = panel_idx in (1, 4)
+                scenario_ticks = show_scenario_labels ? scenarios : fill("", length(scenarios))
+
+                groupedbar!(p, y, hcat(joint_values, redundancy_values, no_cover_values); bar_position=:dodge, orientation=:horizontal, ylims=(0.5, length(scenarios) + 0.5), yticks=(y, scenario_ticks), label=["Joint risk probability" "Redundancy-aware risk score" "No-cover probability"], color=["#DD82B9" "#A07ECC" "#79B8A9"])
+
+                for (i, (v1, v2, v3)) in enumerate(zip(joint_values, redundancy_values, no_cover_values))
+                    isfinite(v1) && annotate!(p, min(v1 + 0.01, 1.04), y[i] - 0.27, text(round(v1, digits=2), 12, :left))
+                    isfinite(v2) && annotate!(p, min(v2 + 0.01, 1.04), y[i], text(round(v2, digits=2), 12, :left))
+                    isfinite(v3) && annotate!(p, min(v3 + 0.01, 1.04), y[i] + 0.27, text(round(v3, digits=2), 12, :left))
+                end
+            else
+                plot!(p; ylims=(0, 1), yticks=false)
+                annotate!(p, 0.5, 0.5, text("No data", 12))
+            end
+
+            push!(panels, p)
+        end
+
+        # Legend-only sixth panel
+        p_legend = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, legend=(0.15, 0.45), legendfontsize=22, background_color=:white)
+        scatter!(p_legend, [NaN], [NaN]; label="No-cover probability", markershape=:rect, markersize=14, markercolor="#79B8A9", markerstrokecolor="#79B8A9")
+        scatter!(p_legend, [NaN], [NaN]; label="Redundancy-aware risk score", markershape=:rect, markersize=14, markercolor="#A07ECC", markerstrokecolor="#A07ECC")
+        scatter!(p_legend, [NaN], [NaN]; label="Joint risk probability", markershape=:rect, markersize=14, markercolor="#DD82B9", markerstrokecolor="#DD82B9")
+
+        push!(panels, p_legend)
+
+        # Arrange six panels in 3 columns and 2 rows
+        p_all = plot(panels...; layout=grid(2, 3), size=(2200, 1100), bottom_margin=4mm, margin=0mm)
+
+        # Left margins
+        plot!(p_all; left_margin=0mm, subplot=1)
+        plot!(p_all; left_margin=-8mm, subplot=2)
+        plot!(p_all; left_margin=-12mm, subplot=3)
+        plot!(p_all; left_margin=0mm, subplot=4)
+        plot!(p_all; left_margin=-8mm, subplot=5)
+        plot!(p_all; left_margin=-12mm, subplot=6)
+
+        # Right margins
+        plot!(p_all; right_margin=0mm, subplot=1)
+        plot!(p_all; right_margin=-10mm, subplot=2)
+        plot!(p_all; right_margin=0mm, subplot=3)
+        plot!(p_all; right_margin=0mm, subplot=4)
+        plot!(p_all; right_margin=-10mm, subplot=5)
+        plot!(p_all; right_margin=0mm, subplot=6)
+
+        # Vertical spacing
+        for i in 1:3
+            plot!(p_all; bottom_margin=3mm, subplot=i)
+            plot!(p_all; top_margin=4mm, subplot=i+3)
+        end
+
+        filename = "fire_flood_risk_comparison_by_state_1_year$(suffix).png"
+        savefig(p_all, joinpath(PLOT_PAPER_DIR, filename))
+
+        @info "Saved combined fire and flood risk comparison plot" power_dependency=mode PLOT_PAPER_DIR filename=filename
     end
 
-    # Legend-only sixth panel
-    p_legend = plot(; framestyle=:none, grid=false, xaxis=false, yaxis=false, legend=(0.3, 0.45), legendfontsize=15, background_color=:white)
-    scatter!(p_legend, [NaN], [NaN]; label="No-cover probability", markershape=:rect, markersize=10, markercolor="#79B8A9", markerstrokecolor="#79B8A9")
-    scatter!(p_legend, [NaN], [NaN]; label="Redundancy-aware risk score", markershape=:rect, markersize=10, markercolor="#A07ECC", markerstrokecolor="#A07ECC")
-    scatter!(p_legend, [NaN], [NaN]; label="Joint risk probability", markershape=:rect, markersize=10, markercolor="#DD82B9", markerstrokecolor="#DD82B9")
-
-    push!(panels, p_legend)
-
-    # Arrange six panels in 3 columns and 2 rows
-    p_all = plot(panels...; layout=grid(2, 3), size=(2200, 1100), bottom_margin=4mm, margin=0mm)
-
-    # modify the margins of each subplot to reduce whitespace and improve alignment
-    # Left margins
-    plot!(p_all; left_margin=0mm, subplot=1)
-    plot!(p_all; left_margin=-8mm, subplot=2)
-    plot!(p_all; left_margin=-12mm, subplot=3)
-    plot!(p_all; left_margin=0mm, subplot=4)
-    plot!(p_all; left_margin=-8mm, subplot=5)
-    plot!(p_all; left_margin=-12mm, subplot=6)
-
-    # Right margins
-    plot!(p_all; right_margin=0mm, subplot=1)
-    plot!(p_all; right_margin=-10mm, subplot=2)
-    plot!(p_all; right_margin=0mm, subplot=3)
-    plot!(p_all; right_margin=0mm, subplot=4)
-    plot!(p_all; right_margin=-10mm, subplot=5)
-    plot!(p_all; right_margin=0mm, subplot=6)
-
-    # Vertical spacing
-    for i in 1:3
-        plot!(p_all; bottom_margin=3mm, subplot=i)
-        plot!(p_all; top_margin=0mm, subplot=i+3)
-    end
-
-    filename = "fire_flood_risk_comparison_by_state_1_year.png"
-    savefig(p_all, joinpath(PLOT_PAPER_DIR, filename))
-
-    @info "Saved combined fire and flood risk comparison plot" PLOT_PAPER_DIR
     return nothing
 end
 
@@ -822,69 +888,97 @@ end
     save_redundancy_analysis_plots(df::AbstractDataFrame)
 Saves plots comparing the mean effective asset count and the proportion of facilities achieving at least three effective assets by deployment scenario and hazard for the 1-year analysis period.
 """
-function save_redundancy_analysis_plots(df::AbstractDataFrame)
+function save_redundancy_analysis_plots(df::AbstractDataFrame; power_dependency::Union{Nothing,AbstractString}=nothing)
     required = [:state, :scenario, :analysis_period_years, :num_candidate_assets, :fire_effective_asset_count, :flood_effective_asset_count, :fire_redundancy_risk, :flood_redundancy_risk]
     missing_cols = setdiff(required, propertynames(df))
     isempty(missing_cols) || error("Missing required columns: $(join(string.(missing_cols), ", "))")
 
-    d = DataFrame(df)
-    d.state = uppercase.(strip.(string.(d.state)))
-    d.scenario = titlecase.(strip.(string.(d.scenario)))
-    d.analysis_period_years = Int.(d.analysis_period_years)
-    filter!(r -> r.analysis_period_years == 1 && r.num_candidate_assets > 0, d)
-
-    if isempty(d)
-        @warn "No facilities with candidate assets available for redundancy analysis."
-        return nothing
+    modes = if !isnothing(power_dependency)
+        [lowercase(strip(string(power_dependency)))]
+    elseif :power_dependency in propertynames(df)
+        sort(unique(lowercase.(strip.(string.(df.power_dependency)))))
+    else
+        ["telecom_only"]
     end
 
     hazards = ("fire", "flood")
     hazard_colours = ["#DD82B9", "#A07ECC"]
     hazard_labels = ["Fire", "Flood"]
-    scenarios = [s for s in SCENARIO_ORDER if s in d.scenario]
-    safe_mean = x -> (v=Float64.(collect(skipmissing(x))); isempty(v) ? missing : mean(v))
-    figures = Dict{String,Plots.Plot}()
-
-    # Figure 1: Mean hazard-dependent effective asset count.
     count_cols = [:fire_effective_asset_count, :flood_effective_asset_count]
-    count_summary = combine(groupby(d, :scenario), [col => safe_mean => Symbol("mean_$(col)") for col in count_cols]...)
-    count_values = hcat([count_summary[count_summary.scenario .== s, :mean_fire_effective_asset_count][1] for s in scenarios], [count_summary[count_summary.scenario .== s, :mean_flood_effective_asset_count][1] for s in scenarios])
-    p1 = groupedbar(1:length(scenarios), count_values; bar_position=:dodge, orientation=:vertical, xticks=(1:length(scenarios), scenarios), ylabel="Mean effective asset count", xlabel="Deployment scenario", label=reshape(hazard_labels, 1, 2), color=reshape(hazard_colours, 1, 2), ylims=(0, max(3.5, maximum(skipmissing(vec(count_values))) * 1.1)), legend=:topright, grid=:y, size=(1800, 650), bottom_margin=10Plots.mm, left_margin=10Plots.mm)
-    hline!(p1, [3]; color=:black, linestyle=:dash, linewidth=1.5, label="Redundancy threshold (3)")
-    savefig(p1, joinpath(PLOT_PAPER_DIR, "redundancy_effective_asset_count_1_year.png"))
-    figures["effective_asset_count"] = p1
-
-    # Figure 3: Proportion of facilities achieving at least three effective assets.
-    threshold = 3.0
-    proportions = DataFrame(scenario=String[], hazard=String[], proportion=Float64[], num_facilities=Int[])
-    for scenario in scenarios, (j, hazard) in enumerate(hazards)
-        col = count_cols[j]
-        values = Float64.(collect(skipmissing(d[d.scenario .== scenario, col])))
-        isempty(values) && continue
-        push!(proportions, (scenario, hazard, mean(values .>= threshold), length(values)))
-    end
-    proportion_values = hcat([proportions[proportions.scenario .== s, :proportion][findfirst(==("fire"), proportions[proportions.scenario .== s, :hazard])] for s in scenarios], [proportions[proportions.scenario .== s, :proportion][findfirst(==("flood"), proportions[proportions.scenario .== s, :hazard])] for s in scenarios])
-    p3 = groupedbar(1:length(scenarios), proportion_values .* 100; bar_position=:dodge, xticks=(1:length(scenarios), scenarios), ylabel="threshold met (%)", xlabel="Deployment scenario", label=reshape(hazard_labels, 1, 2), color=reshape(hazard_colours, 1, 2), ylims=(0, 76), legend=:topright, grid=:y, size=(1800, 650), bottom_margin=10Plots.mm, left_margin=10Plots.mm)
-    savefig(p3, joinpath(PLOT_PAPER_DIR, "redundancy_threshold_achievement_1_year.png"))
-    figures["redundancy_threshold_achievement"] = p3
-
-    # Figure 2: Distribution of hazard-dependent redundancy risk.
     risk_cols = [:fire_redundancy_risk, :flood_redundancy_risk]
-    p2 = plot(; xlabel="Deployment scenario", ylabel="Redundancy risk score", xticks=(1:length(scenarios), scenarios), xlims=(0.5, length(scenarios) + 0.5), ylims=(0, 1.05), legend=:bottomright, grid=:y, size=(1600, 650), bottom_margin=10Plots.mm, left_margin=8Plots.mm)
-    for (j, hazard) in enumerate(hazards)
-        col = risk_cols[j]
-        for (i, scenario) in enumerate(scenarios)
-            values = filter(isfinite, Float64.(collect(skipmissing(d[d.scenario .== scenario, col]))))
-            isempty(values) && continue
-            boxplot!(p2, fill(i + (j == 1 ? -0.16 : 0.16), length(values)), values; bar_width=0.28, color=hazard_colours[j], label=i == 1 ? hazard_labels[j] : "", outliers=true)
+    threshold = 3.0
+    all_figures = Dict{String,Dict{String,Plots.Plot}}()
+
+    for mode in modes
+        sub_df = :power_dependency in propertynames(df) ?
+                 filter(r -> lowercase(strip(string(r.power_dependency))) == mode, df) :
+                 df
+
+        d = DataFrame(sub_df)
+        d.state = uppercase.(strip.(string.(d.state)))
+        d.scenario = titlecase.(strip.(string.(d.scenario)))
+        d.analysis_period_years = Int.(d.analysis_period_years)
+        filter!(r -> r.analysis_period_years == 1 && r.num_candidate_assets > 0, d)
+
+        if isempty(d)
+            @warn "No facilities with candidate assets available for redundancy analysis." power_dependency=mode
+            continue
         end
+
+        suffix = mode == "telecom_only" ? "" : "_$(mode)"
+        scenarios = [s for s in SCENARIO_ORDER if s in d.scenario]
+        figures = Dict{String,Plots.Plot}()
+
+        # Violin + Boxplot distribution of redundancy risk with mean labels and ≥3 threshold achievement
+        mean_xs = Float64[]
+        mean_ys = Float64[]
+        ann = Tuple{Float64,Float64,Plots.PlotText}[]
+
+        p = plot(; xlabel="Deployment scenario", ylabel="Redundancy risk score", guidefontsize=23, xticks=(1:length(scenarios), scenarios), xlims=(0.5, length(scenarios) + 0.5), ylims=(-0.12, 1.04), yticks=0.0:0.25:1.0, legend=:outertop, legend_columns=5, grid=:y, size=(1900, 650), top_margin=6Plots.mm, bottom_margin=12Plots.mm, left_margin=10Plots.mm)
+
+        hline!(p, [0.5]; color=:gray40, linestyle=:dot, linewidth=1.2, label="Moderate risk (0.50)")
+        hline!(p, [0.75]; color=:firebrick, linestyle=:dash, linewidth=1.2, label="High risk (0.75)")
+
+        for (j, hazard) in enumerate(hazards)
+            r_col = risk_cols[j]
+            c_col = count_cols[j]
+
+            for (i, scenario) in enumerate(scenarios)
+                sub = d[d.scenario .== scenario, :]
+                r_vals = filter(isfinite, Float64.(collect(skipmissing(sub[:, r_col]))))
+                c_vals = filter(isfinite, Float64.(collect(skipmissing(sub[:, c_col]))))
+                isempty(r_vals) && continue
+
+                x_pos = i + (j == 1 ? -0.18 : 0.18)
+                violin!(p, fill(x_pos, length(r_vals)), r_vals; bar_width=0.32, color=hazard_colours[j], fillalpha=0.25, linewidth=0, label="")
+                boxplot!(p, fill(x_pos, length(r_vals)), r_vals; bar_width=0.20, color=hazard_colours[j], label=(i == 1 ? hazard_labels[j] : ""), outliers=true)
+
+                mu = mean(r_vals)
+                push!(mean_xs, x_pos)
+                push!(mean_ys, mu)
+
+                # Mean + ≥3% cleanly stacked below y=0 (no overlap with boxes/lines)
+                pct_str = if !isempty(c_vals)
+                    pct_met = 100.0 * count(>=(threshold), c_vals) / length(c_vals)
+                    "≥3: $(round(pct_met; digits=1))%"
+                else
+                    ""
+                end
+                push!(ann, (x_pos, -0.06, text("μ=$(round(mu; digits=2))\n$(pct_str)", font(14, "Computer Modern", :black), :center, :center)))
+            end
+        end
+
+        scatter!(p, mean_xs, mean_ys; marker=:diamond, markersize=5, color=:white, markerstrokecolor=:black, markerstrokewidth=1.2, label="Mean")
+        annotate!(p, ann)
+
+        savefig(p, joinpath(PLOT_PAPER_DIR, "redundancy_risk_distributions_1_year$(suffix).png"))
+        figures["redundancy_risk_distribution"] = p
+
+        all_figures[mode] = figures
+        @info "Saved combined redundancy risk distribution figure" power_dependency=mode PLOT_PAPER_DIR num_facilities=nrow(d) scenarios=scenarios
     end
-    savefig(p2, joinpath(PLOT_PAPER_DIR, "redundancy_risk_distributions_1_year.png"))
-    figures["redundancy_risk_distribution"] = p2
 
-
-    @info "Saved three redundancy analysis figures" PLOT_PAPER_DIR num_facilities=nrow(d) scenarios=scenarios
-    return figures
+    return all_figures
 end
 
 """
@@ -910,19 +1004,179 @@ function save_distance_coverage_plot(; max_distance_m=12500.0, step_m=5.0)
     return p
 end
 
+"""
+    save_power_dependency_comparison_plot(; period=1, tol=1e-12)
+
+Generate a two-panel sensitivity plot comparing `telecom_only` vs `power_dependent`
+failure, cutoff, and joint risk probabilities (for the paper's bulk-power section).
+"""
+function save_power_dependency_comparison_plot(; period::Union{Nothing,Int}=1, tol::Float64=1e-12)
+    df = load_results(power_dependency=nothing)
+    !isnothing(period) && filter!(r -> r.analysis_period_years == period, df)
+
+    metrics = [
+        (:fire_asset_failure_probability, "Fire: asset failure"),
+        (:flood_asset_failure_probability, "Flood: asset failure"),
+        (:fire_cutoff_probability, "Fire: cutoff"),
+        (:flood_cutoff_probability, "Flood: cutoff"),
+        (:fire_joint_risk_probability, "Fire: joint risk"),
+        (:flood_joint_risk_probability, "Flood: joint risk"),
+    ]
+
+    key = [:facility_id, :state, :scenario, :analysis_period_years]
+    tel = select(filter(r -> r.power_dependency == "telecom_only", df), vcat(key, first.(metrics)))
+    pwr = select(filter(r -> r.power_dependency == "power_dependent", df), vcat(key, first.(metrics)))
+    joined = innerjoin(tel, pwr; on=key, renamecols="_tel" => "_pwr")
+
+    labels = String[]
+    pct_changed = Float64[]
+    n_labels = String[]
+    mean_diffs = Float64[]
+    max_diffs = Float64[]
+    bar_colors = String[]
+
+    for (m, label) in reverse(metrics) # reverse so fire asset failure sits at the top
+        c_tel = Symbol("$(m)_tel")
+        c_pwr = Symbol("$(m)_pwr")
+        diffs = [b - a for (a, b) in zip(joined[!, c_tel], joined[!, c_pwr]) if isfinite(a) && isfinite(b)]
+        isempty(diffs) && continue
+
+        n_chg = count(d -> abs(d) > tol, diffs)
+        push!(labels, label)
+        push!(pct_changed, 100.0 * n_chg / length(diffs))
+        push!(n_labels, "$(round(100.0 * n_chg / length(diffs); digits=1))% ($(n_chg)/$(length(diffs)))")
+        push!(mean_diffs, mean(diffs))
+        push!(max_diffs, maximum(diffs))
+        push!(bar_colors, startswith(String(m), "fire") ? "#DD82B9" : "#A07ECC")
+    end
+
+    y = collect(eachindex(labels))
+    max_pct = max(38.0, maximum(pct_changed) * 1.38)
+    max_dp = max(0.17, maximum(max_diffs) * 1.25)
+    fmt_mean(v) = v > 0 && v < 1e-4 ? "<0.0001" : "$(round(v; digits=4))"
+
+    # Panel 1: Percentage of observations increased by bulk-power dependencies
+    p_pct = bar(y, pct_changed; orientation=:horizontal, yticks=(y, labels), ylims=(0.4, length(labels) + 0.6), xlims=(0, max_pct), xlabel="Observations increased (%)", title="Share of observations affected", color=bar_colors, linecolor=:black, linewidth=0.8, legend=false, grid=:x)
+    for (yi, val, lbl) in zip(y, pct_changed, n_labels)
+        annotate!(p_pct, val + max_pct * 0.015, yi, text(lbl, font(12, "Computer Modern", :black), :left))
+    end
+
+    # Panel 2: Mean vs maximum probability increase (power_dependent - telecom_only)
+    p_mag = groupedbar(y, hcat(mean_diffs, max_diffs); orientation=:horizontal, bar_position=:dodge, yticks=(y, fill("", length(labels))), ylims=(0.4, length(labels) + 0.6), xlims=(0, max_dp), xlabel="Probability increase (power − telecom)", title="Magnitude of increase (mean vs. max)", label=["Mean increase" "Max increase"], color=["#79B8A9" "#EF5350"], linecolor=:black, linewidth=0.8, legend=:topright, grid=:x)
+    for (i, (mu, mx)) in enumerate(zip(mean_diffs, max_diffs))
+        annotate!(p_mag, mu + max_dp * 0.015, y[i] - 0.2, text(fmt_mean(mu), font(11, "Computer Modern", :black), :left))
+        annotate!(p_mag, mx + max_dp * 0.015, y[i] + 0.2, text("$(round(mx; digits=3))", font(11, "Computer Modern", :black), :left))
+    end
+
+    p_all = plot(p_pct, p_mag; layout=grid(1, 2; widths=[0.52, 0.48]), size=(1950, 680), left_margin=10Plots.mm, right_margin=6Plots.mm, bottom_margin=12Plots.mm, top_margin=8Plots.mm)
+
+    period_tag = isnothing(period) ? "all_periods" : "$(period)_year"
+    out_path = joinpath(PLOT_PAPER_DIR, "power_dependency_comparison_$(period_tag).png")
+    savefig(p_all, out_path)
+    @info "Saved power dependency comparison plot" out_path period=period
+    return p_all
+end
+
+"""
+    load_telco_failure_df(; power_dependency="telecom_only")
+Loads the telecom asset failure probabilities for each state and hazard from the PSRLG results, returning a DataFrame.
+"""
+function load_telco_failure_df(; power_dependency="telecom_only")
+    psrlg_dir = joinpath(OUTPUT_DIR, "psrlg")
+    sites = deserialize(joinpath(psrlg_dir, "sites_power_mapped.jls"))
+    mode = lowercase(strip(string(power_dependency)))
+    rows = NamedTuple[]
+
+    for state in STATES
+        state_sites = filter(r -> uppercase(strip(string(r.state))) == state, sites)
+        for hazard in STATE_HAZARDS[state]
+            mat = deserialize(joinpath(psrlg_dir, "psrlg_$(lowercase(state))_$(lowercase(hazard)).jls"))
+            hits = mode == "power_dependent" ? mat.site_pwr_hits : mat.site_hits
+            q_th = ASSET_FAILURE_PROBABILITIES[hazard]
+
+            for (i, row) in enumerate(eachrow(state_sites))
+                p_occ = mean(@view hits[i, :])
+                p_fail_1 = p_occ * q_th
+                for N in ANALYSIS_PERIODS
+                    push!(rows, (
+                        asset_id=row.asset_id,
+                        state=state,
+                        hazard=hazard,
+                        analysis_period_years=N,
+                        annual_occurrence_probability=p_occ,
+                        conditional_failure_probability=q_th,
+                        failure_probability=scale_to_n_years(p_fail_1, N),
+                    ))
+                end
+            end
+        end
+    end
+    return DataFrame(rows)
+end
+
+
+"""
+    compare_power_dependency(; period=1, tol=1e-12)
+
+Compare `telecom_only` vs `power_dependent` failure and cutoff probabilities
+from `all_results.csv` to check whether (and by how much) they differ.
+"""
+function compare_power_dependency(; period::Union{Nothing,Int}=1, tol::Float64=1e-12)
+    df = load_results(power_dependency=nothing)
+    !isnothing(period) && filter!(r -> r.analysis_period_years == period, df)
+
+    metrics = [
+        :fire_asset_failure_probability,
+        :flood_asset_failure_probability,
+        :fire_cutoff_probability,
+        :flood_cutoff_probability,
+        :fire_joint_risk_probability,
+        :flood_joint_risk_probability,
+    ]
+
+    key = [:facility_id, :state, :scenario, :analysis_period_years]
+    tel = select(filter(r -> r.power_dependency == "telecom_only", df), vcat(key, metrics))
+    pwr = select(filter(r -> r.power_dependency == "power_dependent", df), vcat(key, metrics))
+
+    joined = innerjoin(tel, pwr; on=key, renamecols="_tel" => "_pwr")
+
+    rows = NamedTuple[]
+    for m in metrics
+        c_tel = Symbol("$(m)_tel")
+        c_pwr = Symbol("$(m)_pwr")
+
+        diffs = Float64[]
+        for (a, b) in zip(joined[!, c_tel], joined[!, c_pwr])
+            (isfinite(a) && isfinite(b)) || continue
+            push!(diffs, b - a) # power_dependent - telecom_only
+        end
+
+        isempty(diffs) && continue
+        n_changed = count(d -> abs(d) > tol, diffs)
+
+        push!(rows, (metric=String(m), n=length(diffs), n_changed=n_changed, pct_changed=round(100 * n_changed / length(diffs); digits=2), mean_diff=mean(diffs), max_diff=maximum(diffs)))
+    end
+
+    summary = DataFrame(rows)
+    @info "Power dependency comparison (power_dependent - telecom_only)" period=period
+    show(summary; allrows=true, allcols=true)
+    println()
+    return summary
+end
+
 function run_latex()
-    results = load_results(include_telco=true)
-    df = results.facilities
-    telco_df = results.telco_assets
+    df = load_results(power_dependency=nothing)
+    save_continuity_cutoff_figures(df)
+    save_state_risk_comparison_plots(df)
     save_geographic_risk_comparison_maps(df)
     save_accessibility_latex_table(df)
     save_distance_coverage_plot()
     save_baseline_coverage_figures(df)
-    save_hazard_failure_figures((facilities=df, telco_assets=telco_df))
-    save_continuity_cutoff_figures(df)
-    save_state_risk_comparison_plots(df)
     save_redundancy_analysis_plots(df)
-
+    save_power_dependency_comparison_plot()              # 1-year window
+    save_power_dependency_comparison_plot(period=nothing) # all periods
+    telco_df = load_telco_failure_df(power_dependency="telecom_only")
+    save_hazard_failure_figures((facilities=df, telco_assets=telco_df))
 end
 
 run_latex()
