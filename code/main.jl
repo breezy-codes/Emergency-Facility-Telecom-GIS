@@ -160,3 +160,5 @@ analysis = run_spatial_analysis(
     asset_conditional_failure_probabilities=ASSET_FAILURE_PROBABILITIES,
     facility_conditional_failure_probabilities=FACILITY_FAILURE_PROBABILITIES,
 )
+
+include("analysis/paper_results.jl")
