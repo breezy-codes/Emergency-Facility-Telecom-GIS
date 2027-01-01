@@ -113,7 +113,7 @@ const FACILITY_FAILURE_PROBABILITIES = Dict(
 # ============================================================
 
 # Minimum coverage probability for candidate assets
-const MIN_COVERAGE_PROBABILITY = 0.075
+const MIN_COVERAGE_PROBABILITY = 0.10
 
 coverage_scenario(distance, exponent, sigma) = (
     nominal_distance_m=Float64(distance),
@@ -143,3 +143,14 @@ const SCENARIO_ORDER = titlecase.([
     "5G Urban",
     "5G Suburban",
 ])
+
+# ============================================================
+# DATA PREPARATION SETTINGS
+# ============================================================
+
+const OBSERVATION_START = 1976
+const OBSERVATION_END = 2025
+const OBSERVATION_SEASONS = OBSERVATION_END - OBSERVATION_START + 1
+
+const CELL_SIZE = 250.0
+const TARGET_CRS = "EPSG:3577"
