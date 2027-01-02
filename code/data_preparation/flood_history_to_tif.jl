@@ -7,7 +7,7 @@ const STATE = "TAS"
 const INPUT_DIR = "$(RAW_DIR)/flood_history/TAS_depth"
 const BOUNDARY_PATH = "$(BOUNDARY_DIR)/tasmania_boundary.geojson"
 
-const FLOOD_DEPTH_THRESHOLD = 10  # metres
+const FLOOD_DEPTH_THRESHOLD = 1  # metres
 
 const OUTPUT_DIR = joinpath("data", "flood_history")
 const EVENTS_DIR = joinpath(OUTPUT_DIR, "events")
